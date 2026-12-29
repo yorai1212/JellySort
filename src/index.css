@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --fin-primary: #7276ff;
+  --fin-secondary: #92a0ff;
+  --fin-lavender: #d3c9ff;
+  --fin-blush: #ffe1fd;
+}
+
+/* Scale the entire UI uniformly by +25% (16px * 1.25 = 20px) */
+html {
+  font-size: 20px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #262047;
+}
+
+/* ~10% lighter dark-mode matte gradient — cozy at night, visibly lavender/pink */
+.fin-bg-dark {
+  background-color: #2a234b;
+  background-image:
+    radial-gradient(ellipse 75% 65% at 12% 8%, rgba(115, 118, 255, 0.54), transparent 62%),
+    radial-gradient(ellipse 70% 60% at 88% 12%, rgba(146, 160, 255, 0.46), transparent 60%),
+    radial-gradient(ellipse 65% 58% at 76% 88%, rgba(255, 225, 253, 0.38), transparent 60%),
+    radial-gradient(ellipse 60% 52% at 24% 88%, rgba(211, 201, 255, 0.34), transparent 62%),
+    linear-gradient(145deg, #272047 0%, #312656 45%, #3d2a53 100%);
+}
+
+.fin-glass-dark {
+  background: rgba(34, 28, 62, 0.64);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(211, 201, 255, 0.26);
+}
+
+.fin-sidebar-dark {
+  background: linear-gradient(180deg, rgba(39, 31, 74, 0.84) 0%, rgba(56, 33, 78, 0.84) 100%);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-right: 1px solid rgba(211, 201, 255, 0.24);
+}
+
+.fin-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.fin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(146, 160, 255, 0.42);
+  border-radius: 9999px;
+}
+
+.fin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 225, 253, 0.56);
+}
+
+/* Hide Edge/WebView2 native password reveal icon that disappears on blur */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}

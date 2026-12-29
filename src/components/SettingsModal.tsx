@@ -1,0 +1,272 @@
+import React, { useState } from "react";
+import { X, FolderOpen, KeyRound, ShieldCheck, HardDrive, Eye, EyeOff, BookOpen } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { AppConfig } from "../types";
+
+interface SettingsModalProps {
+  config: AppConfig;
+  dataDir: string;
+  onSave: (next: AppConfig) => Promise<void>;
+  onOpenWelcome: () => void;
+  onClose: () => void;
+  theme: "dark" | "light";
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  config,
+  dataDir,
+  onSave,
+  onOpenWelcome,
+  onClose,
+  theme,
+}) => {
+  const [draft, setDraft] = useState<AppConfig>({ ...config });
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [showTmdb, setShowTmdb] = useState(false);
+  const [showTvdb, setShowTvdb] = useState(false);
+  const isDark = theme === "dark";
+
+  const pickFolder = async (field: "movies_root" | "shows_root") => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: field === "movies_root" ? "Select Movies Library Folder" : "Select TV Shows Library Folder",
+    });
+    if (typeof selected === "string") {
+      setDraft((prev) => ({ ...prev, [field]: selected }));
+    }
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSave(draft);
+      setSavedNotice(true);
+      setTimeout(() => {
+        setSavedNotice(false);
+        onClose();
+      }, 350);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const inputCls = isDark
+    ? "w-full px-3 py-2 rounded-xl text-sm bg-white/5 border border-white/12 text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400/60"
+    : "w-full px-3 py-2 rounded-xl text-sm bg-slate-50 border border-slate-900/12 text-slate-900 placeholder-slate-400 outline-none focus:border-blue-500/60";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+      <div
+        className={`w-full max-w-3xl rounded-2xl p-6 shadow-2xl ${
+          isDark ? "fin-glass-dark text-slate-100" : "fin-glass-light text-slate-900"
+        }`}
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-slate-500/15">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">Settings</h2>
+            <p className={`text-xs mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+              Stored locally inside JellySort&apos;s portable folder (never uploaded to GitHub).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`p-2 rounded-xl transition-colors ${
+              isDark ? "hover:bg-white/8 text-slate-400" : "hover:bg-slate-900/8 text-slate-500"
+            }`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-5 py-5">
+          {/* API keys */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>API Keys</span>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                TMDb API Key <span className="text-slate-400 font-normal">(Movies only — v3 key or v4 Bearer token)</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showTmdb ? "text" : "password"}
+                  value={draft.tmdb_api_key}
+                  onChange={(e) => setDraft({ ...draft, tmdb_api_key: e.target.value })}
+                  placeholder="Paste your TMDb key..."
+                  className={`${inputCls} pr-10`}
+                />
+                {draft.tmdb_api_key.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTmdb((v) => !v)}
+                    title={showTmdb ? "Hide TMDb key" : "Show TMDb key"}
+                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
+                      isDark
+                        ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                        : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
+                    }`}
+                  >
+                    {showTmdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                TVDb API Key <span className="text-slate-400 font-normal">(TV Shows only — v4 API key)</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showTvdb ? "text" : "password"}
+                  value={draft.tvdb_api_key}
+                  onChange={(e) => setDraft({ ...draft, tvdb_api_key: e.target.value })}
+                  placeholder="Paste your TVDb v4 key..."
+                  className={`${inputCls} pr-10`}
+                />
+                {draft.tvdb_api_key.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTvdb((v) => !v)}
+                    title={showTvdb ? "Hide TVDb key" : "Show TVDb key"}
+                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
+                      isDark
+                        ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                        : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
+                    }`}
+                  >
+                    {showTvdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Library folders */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-400">
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>Library Folders</span>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                Movies Folder
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={draft.movies_root}
+                  onChange={(e) => setDraft({ ...draft, movies_root: e.target.value })}
+                  placeholder="e.g. E:\Movies and TV Shows\Movies"
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  onClick={() => pickFolder("movies_root")}
+                  className={`shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    isDark
+                      ? "bg-white/6 border-white/12 hover:bg-white/10"
+                      : "bg-white border-slate-900/12 hover:bg-slate-50"
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Browse
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                TV Shows Folder
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={draft.shows_root}
+                  onChange={(e) => setDraft({ ...draft, shows_root: e.target.value })}
+                  placeholder="e.g. E:\Movies and TV Shows\TV Shows"
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  onClick={() => pickFolder("shows_root")}
+                  className={`shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    isDark
+                      ? "bg-white/6 border-white/12 hover:bg-white/10"
+                      : "bg-white border-slate-900/12 hover:bg-slate-50"
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Browse
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Portable storage info */}
+          <div
+            className={`rounded-xl p-3 flex items-start gap-2.5 text-xs border ${
+              isDark
+                ? "bg-emerald-500/8 border-emerald-400/20 text-emerald-200/90"
+                : "bg-emerald-50 border-emerald-600/20 text-emerald-900"
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">Clean &amp; portable storage</div>
+              <div className="h-px w-full bg-[#ffffff] my-1.5" />
+              <div className="opacity-95 break-all">
+                Config &amp; undo log:{" "}
+                <span className="font-mono text-[#ffffff]">{dataDir || "./data"}</span>
+              </div>
+              <div className="opacity-80 mt-2">
+                JellySort never creates config or temp files inside your Movies or TV Shows folders.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-500/15">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenWelcome();
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border bg-white/6 border-[#C9BEFF]/30 text-[#D3C9FF] hover:bg-white/12 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Welcome Guide &amp; Legal
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
+                isDark ? "text-slate-300 hover:bg-white/8" : "text-slate-600 hover:bg-slate-900/6"
+              }`}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="px-4 py-2 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 shadow-md shadow-[#6367FF]/25 transition-all"
+            >
+              {savedNotice ? "Saved!" : saving ? "Saving..." : "Save Settings"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
