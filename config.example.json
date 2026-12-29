@@ -1,0 +1,15 @@
+{
+  "tmdb_api_key": "",
+  "tvdb_api_key": "",
+  "movies_root": "",
+  "shows_root": "",
+  "subtitle_lang": "en",
+  "pinned_langs": ["en"],
+  "include_default_tag": true,
+  "show_lang_menu": true,
+  "move_to_library": true,
+  "theme": "dark",
+  "window_width": 1220,
+  "window_height": 780,
+  "has_seen_welcome": false
+}

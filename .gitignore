@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+src-tauri/target/
+*.exe
+
+# Local private configuration & API keys (NEVER commit these!)
+data/
+config.json
+undo_log.json
+*.local.json
+.env
+.env.*
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor settings
+.vscode/
+.idea/
