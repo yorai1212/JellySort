@@ -1,11 +1,13 @@
 # JellySort
 
-A modern, portable Windows desktop app for creating and renaming folders and files for movies (MKV/MP4 and more), TV shows, and subtitles (SRT) specifically for **Jellyfin** *(not Plex)*.
+A modern, portable Windows & Linux desktop app for creating and renaming folders and files for movies (MKV/MP4 and more), TV shows, and subtitles (SRT) specifically for **Jellyfin** *(not Plex)*.
 
 > **Note:** JellySort is 100% AI-coded (no human-written code), built by a fan of Jellyfin.
 
 ## Download
-Grab the latest standalone **`JellySort.exe`** from the [Releases](https://github.com/yorai1212/JellySort/releases) page—no installer required. Just place `JellySort.exe` inside its own folder (for example, `D:\Apps\JellySort\`) and double-click to run.
+Grab the latest release from the [Releases](https://github.com/yorai1212/JellySort/releases) page:
+- **Windows:** Download standalone **`JellySort.exe`** — no installer required. Place it inside its own folder (for example, `D:\Apps\JellySort\`) and double-click to run.
+- **Linux:** Download **`JellySort.AppImage`** (portable — works on most distros; mark as executable with `chmod +x` and run) or **`.deb`** (Debian / Ubuntu / Linux Mint).
 
 ## Screenshots
 
@@ -34,7 +36,7 @@ Grab the latest standalone **`JellySort.exe`** from the [Releases](https://githu
 - **Split Video & Subtitle renaming:** Independent Video and Subtitle lists for TV Shows, **Smart Sort**, full-row live drag-to-reorder, `Start at E` offset, and `2-part` multi-episode support.
 - **Spoiler-safe episode titles:** Episode titles start blurred by default—click any individual episode to reveal or re-hide it, or toggle per show.
 - **Safe & reversible:** Overwrite conflict protection, swap/case-only rename support, and selective **Undo Last** preview.
-- **Clean & portable:** All settings and cached poster links stay inside `./data/` next to `JellySort.exe`. Nothing is ever written into your Movies or TV Shows folders except the media folders you choose to create.
+- **Clean & portable:** On Windows and Linux `.AppImage`, all settings and cached poster links stay inside `./data/` right next to the app (`.deb` installs use `~/.config/jellysort`). Nothing is ever written into your Movies or TV Shows folders except the media folders you choose to create.
 
 ## About & Real-World Testing
 I use Jellyfin a lot, and I built JellySort with Google's Antigravity (no human-written code, just AI) because I wanted an easy way to rename files and folders and organize everything properly according to Jellyfin's documentation.
@@ -45,7 +47,7 @@ Jellyfin's documentation can be found here:
 - https://jellyfin.org/docs/general/server/media/movies (for movies)
 - https://jellyfin.org/docs/general/server/media/shows (for shows)
 
-> **Testing status:** JellySort still needs more testing! So far, I have only tested it on **Windows** and only with **English** movies and TV shows. If you run into any issues with other languages, special characters, or edge cases, please open an Issue!
+> **Testing status:** JellySort still needs more testing! I personally test on **Windows** with **English** movies and TV shows. **Linux builds** (`.AppImage` and `.deb`) are compiled automatically via GitHub Actions and haven't been personally tested on Linux yet—if you run into any Linux quirks, other languages, or edge cases, please open an Issue!
 
 ## Naming Rules (Built for Jellyfin)
 - **Movies (TMDB only — never TVDB):**

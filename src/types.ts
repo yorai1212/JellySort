@@ -118,10 +118,20 @@ export function pad2(n: number): string {
 }
 
 export function joinPath(base: string, ...parts: string[]): string {
-  const cleanBase = base.replace(/[\\/]+$/, "");
-  return [cleanBase, ...parts.map((p) => p.replace(/^[\\/]+|[\\/]+$/g, ""))]
-    .filter(Boolean)
-    .join("\\");
+  const isPosix =
+    base.startsWith("/") ||
+    (!base.includes("\\") &&
+      typeof navigator !== "undefined" &&
+      navigator.userAgent.toLowerCase().includes("linux"));
+  const sep = isPosix ? "/" : "\\";
+  const cleanBase = base === "/" ? "/" : base.replace(/[\\/]+$/, "");
+  const cleanParts = parts
+    .map((p) => p.replace(/^[\\/]+|[\\/]+$/g, ""))
+    .filter(Boolean);
+  if (cleanBase === "/") {
+    return "/" + cleanParts.join("/");
+  }
+  return [cleanBase, ...cleanParts].filter(Boolean).join(sep);
 }
 
 export function dirname(fullPath: string): string {

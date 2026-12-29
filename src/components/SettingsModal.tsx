@@ -26,6 +26,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [showTmdb, setShowTmdb] = useState(false);
   const [showTvdb, setShowTvdb] = useState(false);
   const isDark = theme === "dark";
+  const isLinux =
+    typeof navigator !== "undefined" &&
+    navigator.userAgent.toLowerCase().includes("linux");
 
   const pickFolder = async (field: "movies_root" | "shows_root") => {
     const selected = await open({
@@ -164,7 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="text"
                   value={draft.movies_root}
                   onChange={(e) => setDraft({ ...draft, movies_root: e.target.value })}
-                  placeholder="e.g. E:\Movies and TV Shows\Movies"
+                  placeholder={isLinux ? "e.g. /mnt/media/Movies" : "e.g. E:\\Movies and TV Shows\\Movies"}
                   className={inputCls}
                 />
                 <button
@@ -191,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="text"
                   value={draft.shows_root}
                   onChange={(e) => setDraft({ ...draft, shows_root: e.target.value })}
-                  placeholder="e.g. E:\Movies and TV Shows\TV Shows"
+                  placeholder={isLinux ? "e.g. /mnt/media/TV Shows" : "e.g. E:\\Movies and TV Shows\\TV Shows"}
                   className={inputCls}
                 />
                 <button

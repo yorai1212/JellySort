@@ -31,7 +31,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
       body: (
         <div className="space-y-4 text-sm leading-relaxed text-slate-200">
           <p>
-            <strong>JellySort</strong> is a fast, portable Windows desktop app designed to create
+            <strong>JellySort</strong> is a fast, portable Windows &amp; Linux desktop app designed to create
             clean folders and accurately rename your <strong>Movies</strong>,{" "}
             <strong>TV Shows</strong>, and <strong>.srt subtitles</strong> for{" "}
             <strong className="text-[#D3C9FF]">Jellyfin</strong>.
@@ -135,7 +135,10 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
               <p>
                 JellySort stores your settings and cached poster links strictly inside its own{" "}
                 <code className="font-mono">data/</code> folder next to{" "}
-                <code className="font-mono">JellySort.exe</code>. It <strong>never</strong> creates
+                <code className="font-mono">JellySort.exe</code> (or next to the{" "}
+                <code className="font-mono">.AppImage</code> on Linux, and{" "}
+                <code className="font-mono">~/.config/jellysort</code> for{" "}
+                <code className="font-mono">.deb</code> installs). It <strong>never</strong> creates
                 config, log, or temp files inside your Movies or TV Shows folders.
               </p>
             </div>

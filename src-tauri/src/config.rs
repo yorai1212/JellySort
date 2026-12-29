@@ -74,21 +74,55 @@ impl Default for AppConfig {
     }
 }
 
-/// Strictly keeps all JellySort configuration & logs inside a single portable `data/` folder
-/// next to the executable (or inside the project directory during development).
+/// Strictly keeps all JellySort configuration & logs inside a portable `data/` folder:
+/// - Windows portable `.exe` -> `<exe_dir>/data/`
+/// - Linux `.AppImage` -> `<appimage_dir>/data/` (portable next to the AppImage!)
+/// - Linux `.deb` system install (read-only `/usr/bin`) -> `~/.config/jellysort/`
 /// Never writes anything into the user's Movies or TV Shows library folders.
 pub fn data_dir() -> PathBuf {
-    let base = if cfg!(debug_assertions) {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."))
-    };
-    let dir = base.join("data");
-    let _ = fs::create_dir_all(&dir);
-    dir
+    if cfg!(debug_assertions) {
+        let dir = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("data");
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
+
+    // 1. Linux AppImage: place `data/` right next to the user's `.AppImage` file
+    if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+        if let Some(parent) = PathBuf::from(&appimage_path).parent() {
+            let dir = parent.join("data");
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir;
+            }
+        }
+    }
+
+    // 2. Portable executable directory (Windows .exe or extracted Linux binary)
+    if let Some(parent) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let dir = parent.join("data");
+        if fs::create_dir_all(&dir).is_ok() {
+            let probe = dir.join(".write_test");
+            if fs::write(&probe, b"").is_ok() {
+                let _ = fs::remove_file(&probe);
+                return dir;
+            }
+        }
+    }
+
+    // 3. Fallback for system-installed Linux packages (.deb in read-only /usr/bin)
+    let fallback = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("jellysort");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
 }
 
 pub fn config_path() -> PathBuf {
