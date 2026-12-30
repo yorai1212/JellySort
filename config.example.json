@@ -11,5 +11,7 @@
   "theme": "dark",
   "window_width": 1220,
   "window_height": 780,
-  "has_seen_welcome": false
+  "has_seen_welcome": false,
+  "sidebar_collapsed": true,
+  "mouse_back_enabled": false
 }

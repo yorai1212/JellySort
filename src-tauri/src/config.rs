@@ -1,3 +1,4 @@
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -32,6 +33,10 @@ pub struct AppConfig {
     pub show_episode_titles: std::collections::HashMap<String, bool>,
     #[serde(default)]
     pub has_seen_welcome: bool,
+    #[serde(default = "default_true")]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub mouse_back_enabled: bool,
 }
 
 fn default_lang() -> String {
@@ -70,16 +75,13 @@ impl Default for AppConfig {
             window_height: default_height(),
             show_episode_titles: std::collections::HashMap::new(),
             has_seen_welcome: false,
+            sidebar_collapsed: true,
+            mouse_back_enabled: false,
         }
     }
 }
 
-/// Strictly keeps all JellySort configuration & logs inside a portable `data/` folder:
-/// - Windows portable `.exe` -> `<exe_dir>/data/`
-/// - Linux `.AppImage` -> `<appimage_dir>/data/` (portable next to the AppImage!)
-/// - Linux `.deb` system install (read-only `/usr/bin`) -> `~/.config/jellysort/`
-/// Never writes anything into the user's Movies or TV Shows library folders.
-pub fn data_dir() -> PathBuf {
+static RESOLVED_DATA_DIR: Lazy<PathBuf> = Lazy::new(|| {
     if cfg!(debug_assertions) {
         let dir = std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
@@ -105,7 +107,7 @@ pub fn data_dir() -> PathBuf {
     {
         let dir = parent.join("data");
         if fs::create_dir_all(&dir).is_ok() {
-            let probe = dir.join(".write_test");
+            let probe = dir.join(format!(".write_test_{}", std::process::id()));
             if fs::write(&probe, b"").is_ok() {
                 let _ = fs::remove_file(&probe);
                 return dir;
@@ -113,16 +115,26 @@ pub fn data_dir() -> PathBuf {
         }
     }
 
-    // 3. Fallback for system-installed Linux packages (.deb in read-only /usr/bin)
+    // 3. Fallback for system-installed packages (e.g. Linux .deb in read-only /usr/bin, or Windows Program Files)
     let fallback = std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
+        .or_else(|| std::env::var("APPDATA").ok().filter(|s| !s.trim().is_empty()).map(PathBuf::from))
         .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("jellysort");
     let _ = fs::create_dir_all(&fallback);
     fallback
+});
+
+/// Strictly keeps all JellySort configuration & logs inside a portable `data/` folder:
+/// - Windows portable `.exe` -> `<exe_dir>/data/`
+/// - Linux `.AppImage` -> `<appimage_dir>/data/` (portable next to the AppImage!)
+/// - Linux `.deb` system install (read-only `/usr/bin`) -> `~/.config/jellysort/`
+/// Never writes anything into the user's Movies or TV Shows library folders.
+pub fn data_dir() -> PathBuf {
+    RESOLVED_DATA_DIR.clone()
 }
 
 pub fn config_path() -> PathBuf {

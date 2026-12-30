@@ -146,6 +146,108 @@ fn clear_token() {
     cached.token.clear();
 }
 
+pub async fn test_tvdb_key(api_key: &str) -> Result<bool, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("Enter a TVDb v4 API key first.".to_string());
+    }
+    let client = reqwest::Client::new();
+    let resp = client
+        .post("https://api4.thetvdb.com/v4/login")
+        .json(&serde_json::json!({ "apikey": key }))
+        .send()
+        .await
+        .map_err(|e| format!("Network error contacting TVDb: {e}"))?;
+    if resp.status().is_success() {
+        Ok(true)
+    } else {
+        Err(format!("Invalid TVDb key (HTTP {}).", resp.status().as_u16()))
+    }
+}
+
+pub async fn get_show_posters(api_key: &str, show_id: i64) -> Result<Vec<String>, String> {
+    let mut token = get_token(api_key).await?;
+    let client = reqwest::Client::new();
+    let url = format!("https://api4.thetvdb.com/v4/series/{show_id}/artworks");
+    // type=2 is official Series Posters in TVDb v4
+    let mut resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[("type", "2")])
+        .send()
+        .await
+        .map_err(|e| format!("Network error fetching TVDb posters: {e}"))?;
+
+    if resp.status().as_u16() == 401 {
+        clear_token();
+        token = get_token(api_key).await?;
+        resp = client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("type", "2")])
+            .send()
+            .await
+            .map_err(|e| format!("Network error fetching TVDb posters: {e}"))?;
+    }
+
+    if !resp.status().is_success() {
+        return Err(format!("TVDb artworks error ({}).", resp.status()));
+    }
+
+    #[derive(Deserialize)]
+    struct ArtResp {
+        data: Option<ArtData>,
+    }
+    #[derive(Deserialize)]
+    struct ArtData {
+        artworks: Option<Vec<ArtItem>>,
+    }
+    #[derive(Deserialize)]
+    struct ArtItem {
+        image: Option<String>,
+        thumbnail: Option<String>,
+        language: Option<String>,
+        score: Option<f64>,
+    }
+
+    let parsed: ArtResp = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse TVDb artworks: {e}"))?;
+
+    let mut items = parsed
+        .data
+        .and_then(|d| d.artworks)
+        .unwrap_or_default();
+
+    // Prefer English & textless high-scored posters first
+    items.sort_by(|a, b| {
+        let rank = |lang: Option<&str>| match lang {
+            Some("eng") => 0,
+            None | Some("") => 1,
+            _ => 2,
+        };
+        rank(a.language.as_deref())
+            .cmp(&rank(b.language.as_deref()))
+            .then_with(|| {
+                b.score
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.score.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    let mut urls = Vec::new();
+    for item in items.into_iter().take(30) {
+        if let Some(u) = item.image.or(item.thumbnail) {
+            if !u.is_empty() && !urls.contains(&u) {
+                urls.push(u);
+            }
+        }
+    }
+    Ok(urls)
+}
+
 fn parse_tvdb_id(query: &str) -> Option<i64> {
     let trimmed = query.trim().trim_matches(|c| c == '[' || c == ']');
     let lower = trimmed.to_ascii_lowercase();

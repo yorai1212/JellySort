@@ -1,5 +1,19 @@
 import React, { useState } from "react";
-import { X, FolderOpen, KeyRound, ShieldCheck, HardDrive, Eye, EyeOff, BookOpen } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  X,
+  FolderOpen,
+  KeyRound,
+  ShieldCheck,
+  HardDrive,
+  Eye,
+  EyeOff,
+  BookOpen,
+  ExternalLink,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+} from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AppConfig } from "../types";
 
@@ -8,15 +22,23 @@ interface SettingsModalProps {
   dataDir: string;
   onSave: (next: AppConfig) => Promise<void>;
   onOpenWelcome: () => void;
+  onOpenExternalUrl: (url: string) => void;
   onClose: () => void;
   theme: "dark" | "light";
 }
+
+type KeyCheckState =
+  | { status: "idle" }
+  | { status: "testing" }
+  | { status: "ok" }
+  | { status: "err"; message: string };
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   config,
   dataDir,
   onSave,
   onOpenWelcome,
+  onOpenExternalUrl,
   onClose,
   theme,
 }) => {
@@ -25,10 +47,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [showTmdb, setShowTmdb] = useState(false);
   const [showTvdb, setShowTvdb] = useState(false);
+  const [tmdbCheck, setTmdbCheck] = useState<KeyCheckState>({ status: "idle" });
+  const [tvdbCheck, setTvdbCheck] = useState<KeyCheckState>({ status: "idle" });
   const isDark = theme === "dark";
   const isLinux =
     typeof navigator !== "undefined" &&
     navigator.userAgent.toLowerCase().includes("linux");
+
+  const handleTestTmdb = async () => {
+    setTmdbCheck({ status: "testing" });
+    try {
+      await invoke<boolean>("cmd_test_tmdb_key", { apiKey: draft.tmdb_api_key });
+      setTmdbCheck({ status: "ok" });
+    } catch (e) {
+      setTmdbCheck({ status: "err", message: String(e) });
+    }
+  };
+
+  const handleTestTvdb = async () => {
+    setTvdbCheck({ status: "testing" });
+    try {
+      await invoke<boolean>("cmd_test_tvdb_key", { apiKey: draft.tvdb_api_key });
+      setTvdbCheck({ status: "ok" });
+    } catch (e) {
+      setTvdbCheck({ status: "err", message: String(e) });
+    }
+  };
 
   const pickFolder = async (field: "movies_root" | "shows_root") => {
     const selected = await open({
@@ -62,7 +106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
       <div
-        className={`w-full max-w-3xl rounded-2xl p-6 shadow-2xl ${
+        className={`w-full max-w-3xl max-h-[92vh] overflow-y-auto fin-scroll rounded-2xl p-6 shadow-2xl ${
           isDark ? "fin-glass-dark text-slate-100" : "fin-glass-light text-slate-900"
         }`}
       >
@@ -93,61 +137,139 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div>
-              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
-                TMDb API Key <span className="text-slate-400 font-normal">(Movies only — v3 key or v4 Bearer token)</span>
-              </label>
-              <div className="relative">
-                <input
-                  type={showTmdb ? "text" : "password"}
-                  value={draft.tmdb_api_key}
-                  onChange={(e) => setDraft({ ...draft, tmdb_api_key: e.target.value })}
-                  placeholder="Paste your TMDb key..."
-                  className={`${inputCls} pr-10`}
-                />
-                {draft.tmdb_api_key.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTmdb((v) => !v)}
-                    title={showTmdb ? "Hide TMDb key" : "Show TMDb key"}
-                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
-                      isDark
-                        ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
-                        : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
-                    }`}
-                  >
-                    {showTmdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                )}
+              <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                <label className={`text-xs font-medium ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                  TMDb API Key <span className="text-slate-400 font-normal">(Movies only — v3 key or v4 Bearer token)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onOpenExternalUrl("https://www.themoviedb.org/settings/api")}
+                  className="flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline transition-colors"
+                >
+                  Get free TMDB key
+                  <ExternalLink className="w-3 h-3" />
+                </button>
               </div>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showTmdb ? "text" : "password"}
+                    value={draft.tmdb_api_key}
+                    onChange={(e) => {
+                      setDraft({ ...draft, tmdb_api_key: e.target.value });
+                      if (tmdbCheck.status !== "idle") setTmdbCheck({ status: "idle" });
+                    }}
+                    placeholder="Paste your TMDb key..."
+                    className={`${inputCls} pr-10`}
+                  />
+                  {draft.tmdb_api_key.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTmdb((v) => !v)}
+                      title={showTmdb ? "Hide TMDb key" : "Show TMDb key"}
+                      className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
+                        isDark
+                          ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                          : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
+                      }`}
+                    >
+                      {showTmdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTestTmdb}
+                  disabled={!draft.tmdb_api_key.trim() || tmdbCheck.status === "testing"}
+                  title="Verify your TMDb API key"
+                  className="shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
+                >
+                  {tmdbCheck.status === "testing" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : null}
+                  {tmdbCheck.status === "testing" ? "Checking..." : "Test"}
+                </button>
+              </div>
+              {tmdbCheck.status === "ok" && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 mt-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  Connected — TMDb API key is valid.
+                </div>
+              )}
+              {tmdbCheck.status === "err" && (
+                <div className="flex items-center gap-1.5 text-[11px] text-rose-300 mt-1.5">
+                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                  {tmdbCheck.message}
+                </div>
+              )}
             </div>
 
             <div>
-              <label className={`block text-xs font-medium mb-1 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
-                TVDb API Key <span className="text-slate-400 font-normal">(TV Shows only — v4 API key)</span>
-              </label>
-              <div className="relative">
-                <input
-                  type={showTvdb ? "text" : "password"}
-                  value={draft.tvdb_api_key}
-                  onChange={(e) => setDraft({ ...draft, tvdb_api_key: e.target.value })}
-                  placeholder="Paste your TVDb v4 key..."
-                  className={`${inputCls} pr-10`}
-                />
-                {draft.tvdb_api_key.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTvdb((v) => !v)}
-                    title={showTvdb ? "Hide TVDb key" : "Show TVDb key"}
-                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
-                      isDark
-                        ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
-                        : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
-                    }`}
-                  >
-                    {showTvdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                )}
+              <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                <label className={`text-xs font-medium ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                  TVDb API Key <span className="text-slate-400 font-normal">(TV Shows only — v4 API key)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onOpenExternalUrl("https://www.thetvdb.com/api-information")}
+                  className="flex items-center gap-1 text-[11px] font-medium text-[#D3C9FF] hover:text-white hover:underline transition-colors"
+                >
+                  Get TVDB key
+                  <ExternalLink className="w-3 h-3" />
+                </button>
               </div>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showTvdb ? "text" : "password"}
+                    value={draft.tvdb_api_key}
+                    onChange={(e) => {
+                      setDraft({ ...draft, tvdb_api_key: e.target.value });
+                      if (tvdbCheck.status !== "idle") setTvdbCheck({ status: "idle" });
+                    }}
+                    placeholder="Paste your TVDb v4 key..."
+                    className={`${inputCls} pr-10`}
+                  />
+                  {draft.tvdb_api_key.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTvdb((v) => !v)}
+                      title={showTvdb ? "Hide TVDb key" : "Show TVDb key"}
+                      className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
+                        isDark
+                          ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                          : "text-slate-500 hover:text-slate-900 hover:bg-slate-900/8"
+                      }`}
+                    >
+                      {showTvdb ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTestTvdb}
+                  disabled={!draft.tvdb_api_key.trim() || tvdbCheck.status === "testing"}
+                  title="Verify your TVDb v4 API key"
+                  className="shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
+                >
+                  {tvdbCheck.status === "testing" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : null}
+                  {tvdbCheck.status === "testing" ? "Checking..." : "Test"}
+                </button>
+              </div>
+              {tvdbCheck.status === "ok" && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 mt-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  Connected — TVDb API key is valid.
+                </div>
+              )}
+              {tvdbCheck.status === "err" && (
+                <div className="flex items-center gap-1.5 text-[11px] text-rose-300 mt-1.5">
+                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                  {tvdbCheck.message}
+                </div>
+              )}
             </div>
           </div>
 

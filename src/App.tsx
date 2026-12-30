@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   Search,
   GripVertical,
@@ -22,6 +23,10 @@ import {
   ExternalLink,
   X,
   ArrowUpDown,
+  Image as ImageIcon,
+  Info,
+  ChevronDown,
+  ZoomIn,
 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { LanguageDropdown } from "./components/LanguageDropdown";
@@ -31,6 +36,7 @@ import { UndoPreviewModal } from "./components/UndoPreviewModal";
 import { ContextMenu } from "./components/ContextMenu";
 import { ScrollExpandBar } from "./components/ScrollExpandBar";
 import { WelcomeModal } from "./components/WelcomeModal";
+import { PosterPickerModal } from "./components/PosterPickerModal";
 import {
   AppConfig,
   ExecuteRenameResult,
@@ -42,6 +48,7 @@ import {
   ShowDetails,
   ShowSearchResult,
   UndoLog,
+  UpdateInfo,
   dirname,
   formatEpisodeSubtitle,
   formatEpisodeVideo,
@@ -52,6 +59,7 @@ import {
   formatShowFolder,
   joinPath,
   pad2,
+  sanitizeWindowsName,
 } from "./types";
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -67,6 +75,8 @@ const DEFAULT_CONFIG: AppConfig = {
   theme: "dark",
   window_width: 1220,
   window_height: 780,
+  sidebar_collapsed: true,
+  mouse_back_enabled: false,
 };
 
 interface PreviewRow {
@@ -90,8 +100,15 @@ interface ToastItem {
   id: number;
   type: "ok" | "err";
   text: string;
+  details?: string[];
+  expanded?: boolean;
   secondsLeft: number;
   fading: boolean;
+}
+
+function basename(fullPath: string): string {
+  const idx = Math.max(fullPath.lastIndexOf("\\"), fullPath.lastIndexOf("/"));
+  return idx >= 0 ? fullPath.slice(idx + 1) : fullPath;
 }
 
 /** Highlights the subtitle language code (e.g. `.he.` or `.en.`) in a distinct color, NOT bold. */
@@ -239,8 +256,45 @@ export function App() {
   const toastIdCounter = useRef(0);
   // Session-only per-episode unblur state (never persisted to disk!)
   const [revealedEpisodes, setRevealedEpisodes] = useState<Set<string>>(new Set());
-  // High-res poster lightbox modal
+  // High-res poster lightbox modal with scroll-to-zoom (clamped >= 1x) & pan when zoomed
   const [enlargedPoster, setEnlargedPoster] = useState<{ url: string; alt: string } | null>(null);
+  const [posterZoom, setPosterZoom] = useState(1);
+  const [posterPan, setPosterPan] = useState({ x: 0, y: 0 });
+  const [posterQuickZoomReturn, setPosterQuickZoomReturn] = useState<{
+    zoom: number;
+    pan: { x: number; y: number };
+  } | null>(null);
+  const [isPanningPoster, setIsPanningPoster] = useState(false);
+  const contextMenuOpenRef = useRef(false);
+  const suppressNextLightboxCloseRef = useRef(false);
+  const handleContextMenuOpenChange = useCallback((open: boolean) => {
+    contextMenuOpenRef.current = open;
+  }, []);
+  const posterPanDragRef = useRef<{
+    active: boolean;
+    startedOnImage: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  }>({ active: false, startedOnImage: false, startX: 0, startY: 0, origX: 0, origY: 0, moved: false });
+
+  // Silent GitHub update pill (stays invisible unless a strictly newer release exists)
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  // Alternate official poster picker modal
+  const [posterPicker, setPosterPicker] = useState<{
+    kind: "movie" | "show";
+    id: number;
+    title: string;
+    cacheKey: string;
+    sourceLabel: "TMDb" | "TVDb";
+    currentUrl: string | null;
+    posters: string[];
+    loading: boolean;
+    resetting: boolean;
+    error: string | null;
+  } | null>(null);
   const [expandMovies, setExpandMovies] = useState(false);
   const [expandUnmatchedMovies, setExpandUnmatchedMovies] = useState(false);
   const [expandShows, setExpandShows] = useState(false);
@@ -261,6 +315,150 @@ export function App() {
     }
   };
 
+  const openEnlargedPoster = (url: string, alt: string) => {
+    setPosterZoom(1);
+    setPosterPan({ x: 0, y: 0 });
+    setPosterQuickZoomReturn(null);
+    setEnlargedPoster({ url, alt });
+  };
+
+  const handleTogglePosterQuickZoom = () => {
+    if (posterQuickZoomReturn !== null) {
+      setPosterZoom(posterQuickZoomReturn.zoom);
+      setPosterPan(posterQuickZoomReturn.pan);
+      setPosterQuickZoomReturn(null);
+    } else {
+      const nextZoom = Math.min(4, Math.round((posterZoom + 1) * 100) / 100);
+      if (nextZoom <= posterZoom) return;
+      setPosterQuickZoomReturn({ zoom: posterZoom, pan: { ...posterPan } });
+      setPosterZoom(nextZoom);
+    }
+  };
+
+  const handleSavePosterImage = async (url: string, suggestedName: string) => {
+    try {
+      const extMatch = suggestedName.match(/\.([a-z0-9]+)$/i);
+      const primaryExt = extMatch ? extMatch[1].toLowerCase() : "jpg";
+      const extList = Array.from(new Set([primaryExt, "jpg", "jpeg", "png", "webp"]));
+      const chosenPath = await save({
+        title: "Save poster image",
+        defaultPath: suggestedName,
+        filters: [
+          {
+            name: "Image",
+            extensions: extList,
+          },
+        ],
+      });
+      if (!chosenPath) return;
+      await invoke("cmd_download_image_to", {
+        url,
+        destPath: chosenPath,
+      });
+      showToast("ok", `Saved poster: ${basename(chosenPath)}`, 8, [
+        `Saved to: ${chosenPath}`,
+      ]);
+    } catch (e) {
+      showToast("err", `Failed to save poster: ${e}`, 12, [String(e)]);
+    }
+  };
+
+  const openPosterPicker = async (
+    kind: "movie" | "show",
+    id: number,
+    title: string,
+    currentUrl: string | null
+  ) => {
+    const cacheKey = `${kind}-${id}`;
+    const sourceLabel = kind === "movie" ? "TMDb" : "TVDb";
+    setPosterPicker({
+      kind,
+      id,
+      title,
+      cacheKey,
+      sourceLabel,
+      currentUrl,
+      posters: [],
+      loading: true,
+      resetting: false,
+      error: null,
+    });
+    try {
+      const urls =
+        kind === "movie"
+          ? await invoke<string[]>("cmd_get_movie_posters", { movieId: id })
+          : await invoke<string[]>("cmd_get_show_posters", { showId: id });
+      setPosterPicker((prev) =>
+        prev && prev.cacheKey === cacheKey
+          ? { ...prev, posters: urls, loading: false }
+          : prev
+      );
+    } catch (e) {
+      setPosterPicker((prev) =>
+        prev && prev.cacheKey === cacheKey
+          ? { ...prev, error: String(e), loading: false }
+          : prev
+      );
+    }
+  };
+
+  const handleSelectCustomPoster = (url: string) => {
+    if (!posterPicker) return;
+    const { cacheKey, title, sourceLabel } = posterPicker;
+    cachePoster(cacheKey, url);
+    if (cacheKey.startsWith("movie-")) {
+      const id = Number(cacheKey.slice(6));
+      setSelectedMovie((prev) => (prev && prev.id === id ? { ...prev, poster_url: url } : prev));
+    } else if (cacheKey.startsWith("show-")) {
+      const id = Number(cacheKey.slice(5));
+      setSelectedShow((prev) => (prev && prev.id === id ? { ...prev, poster_url: url } : prev));
+    }
+    setPosterPicker(null);
+    showToast("ok", `Updated poster for ${title}.`, 6, [
+      `Source: ${sourceLabel} alternate poster`,
+      "Saved to JellySort's local poster cache (data/posters).",
+    ]);
+  };
+
+  const handleResetPosterToDefault = async () => {
+    if (!posterPicker) return;
+    const { kind, id, cacheKey, title, sourceLabel } = posterPicker;
+    setPosterPicker((prev) => (prev ? { ...prev, resetting: true, error: null } : prev));
+    try {
+      let defaultUrl: string | null = null;
+      if (kind === "movie") {
+        defaultUrl = await invoke<string | null>("cmd_fetch_movie_poster", { movieId: id });
+      } else {
+        const details = await invoke<ShowDetails>("cmd_get_show_details", { showId: id });
+        defaultUrl = details.poster_url;
+      }
+      if (!defaultUrl) {
+        setPosterPicker((prev) =>
+          prev ? { ...prev, resetting: false, error: `No automatic default poster found on ${sourceLabel}.` } : prev
+        );
+        return;
+      }
+      cachePoster(cacheKey, defaultUrl);
+      if (kind === "movie") {
+        setSelectedMovie((prev) =>
+          prev && prev.id === id ? { ...prev, poster_url: defaultUrl } : prev
+        );
+      } else {
+        setSelectedShow((prev) =>
+          prev && prev.id === id ? { ...prev, poster_url: defaultUrl } : prev
+        );
+      }
+      setPosterPicker(null);
+      showToast("ok", `Reverted ${title} to automatic ${sourceLabel} poster.`, 6, [
+        `Fetched official default poster from ${sourceLabel}.`,
+      ]);
+    } catch (e) {
+      setPosterPicker((prev) =>
+        prev ? { ...prev, resetting: false, error: String(e) } : prev
+      );
+    }
+  };
+
   const getHighResPosterUrl = (url: string): string => {
     // TMDb returns `/t/p/w185/...` — swap to `/t/p/original/...` for crisp full-res lightbox!
     if (url.includes("image.tmdb.org/t/p/")) {
@@ -273,23 +471,43 @@ export function App() {
     return url;
   };
 
-  const showToast = (type: "ok" | "err", text: string, seconds = 20) => {
+  const showToast = (type: "ok" | "err", text: string, seconds = 20, details?: string[]) => {
     const id = ++toastIdCounter.current;
-    setToasts((prev) => [...prev, { id, type, text, secondsLeft: seconds, fading: false }]);
+    const cleanDetails = details && details.length > 0 ? details : undefined;
+    setToasts((prev) => [
+      ...prev,
+      { id, type, text, details: cleanDetails, expanded: false, secondsLeft: seconds, fading: false },
+    ]);
+  };
+
+  const toggleToastDetails = (id: number) => {
+    setToasts((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              expanded: !t.expanded,
+              // If user opens details right as it starts fading, pause & rescue it cleanly
+              fading: !t.expanded ? false : t.fading,
+              secondsLeft: !t.expanded && t.secondsLeft < 5 ? 5 : t.secondsLeft,
+            }
+          : t
+      )
+    );
   };
 
   const dismissToastImmediate = (id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Single 1-second tick updates all stacked toast timers; at 0s a toast starts its 1.5s fade-out
-  const hasActiveToasts = toasts.some((t) => !t.fading);
+  // Single 1-second tick updates all stacked toast timers (pauses any toast whose Details drawer is open)
+  const hasActiveToasts = toasts.some((t) => !t.fading && !t.expanded);
   useEffect(() => {
     if (!hasActiveToasts) return;
     const interval = window.setInterval(() => {
       setToasts((prev) =>
         prev.map((t) => {
-          if (t.fading) return t;
+          if (t.fading || t.expanded) return t;
           if (t.secondsLeft <= 1) return { ...t, secondsLeft: 0, fading: true };
           return { ...t, secondsLeft: t.secondsLeft - 1 };
         })
@@ -324,6 +542,7 @@ export function App() {
     const matchedMovies = scope === "shows" ? [] : movies.filter((m) => m.year && m.db_id);
     const matchedShows = scope === "movies" ? [] : shows.filter((s) => s.year && s.db_id);
     let updated = 0;
+    const updatedNames: string[] = [];
 
     if (force) setRefreshingPosters(true);
     try {
@@ -338,6 +557,7 @@ export function App() {
             if (url) {
               cachePoster(key, url);
               updated++;
+              updatedNames.push(`${m.title} (${m.year}) — TMDb default poster`);
             }
           } catch {
             // keep going on individual errors
@@ -355,6 +575,7 @@ export function App() {
             if (details.poster_url) {
               cachePoster(key, details.poster_url);
               updated++;
+              updatedNames.push(`${s.title} (${s.year}) — TVDb default poster`);
             }
           } catch {
             // keep going on individual errors
@@ -364,7 +585,7 @@ export function App() {
       if (force) {
         const label =
           scope === "movies" ? "movie" : scope === "shows" ? "TV show" : "cached";
-        showToast("ok", `Updated ${updated} ${label} poster(s).`, 5);
+        showToast("ok", `Updated ${updated} ${label} poster(s).`, 5, updatedNames);
       }
     } finally {
       if (force) setRefreshingPosters(false);
@@ -408,10 +629,34 @@ export function App() {
           setShowWelcome(true);
         }
         refreshLibraryLists(merged, cacheMap);
+        invoke<UpdateInfo | null>("cmd_check_github_update")
+          .then((info) => {
+            if (info) setUpdateInfo(info);
+          })
+          .catch(() => {});
       } catch (e) {
         console.error(e);
       }
     })();
+  }, []);
+
+  // Block external file/image drag-and-drop cleanly (prevents WebView2/WebKitGTK "Copy" cursor & navigation)
+  useEffect(() => {
+    const blockDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "none";
+      }
+    };
+    const blockDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("dragover", blockDragOver);
+    window.addEventListener("drop", blockDrop);
+    return () => {
+      window.removeEventListener("dragover", blockDragOver);
+      window.removeEventListener("drop", blockDrop);
+    };
   }, []);
 
   useEffect(() => {
@@ -630,19 +875,26 @@ export function App() {
   };
 
   const handleSelectMovie = (item: MovieSearchResult) => {
-    setSelectedMovie(item);
+    const cacheKey = `movie-${item.id}`;
+    const existingCached = posterCache[cacheKey];
+    const effectivePoster = existingCached || item.poster_url;
+    setSelectedMovie({ ...item, poster_url: effectivePoster });
     setMovieResults([]);
-    cachePoster(`movie-${item.id}`, item.poster_url);
+    if (!existingCached && item.poster_url) {
+      cachePoster(cacheKey, item.poster_url);
+    }
   };
 
   // Click an existing matched local Movie folder (has BOTH year & tmdbid) -> NEVER guesses!
   const handleOpenLocalMovie = async (item: LocalLibraryItem) => {
     if (!item.year || !item.db_id) return;
+    const cacheKey = `movie-${item.db_id}`;
+    const existingCached = posterCache[cacheKey];
     let movieObj: MovieSearchResult = {
       id: item.db_id,
       title: item.title,
       year: item.year,
-      poster_url: posterCache[`movie-${item.db_id}`] ?? null,
+      poster_url: existingCached ?? null,
       overview: "",
     };
     if (config.tmdb_api_key.trim()) {
@@ -650,8 +902,10 @@ export function App() {
         const res = await invoke<MovieSearchResult[]>("cmd_search_movies", { query: item.title });
         const exact = res.find((r) => r.id === item.db_id);
         if (exact) {
-          movieObj = exact;
-          cachePoster(`movie-${exact.id}`, exact.poster_url);
+          movieObj = { ...exact, poster_url: existingCached || exact.poster_url };
+          if (!existingCached && exact.poster_url) {
+            cachePoster(cacheKey, exact.poster_url);
+          }
         }
       } catch {
         // Use exact local metadata without guessing
@@ -684,8 +938,13 @@ export function App() {
     setShowResults([]);
     try {
       const details = await invoke<ShowDetails>("cmd_get_show_details", { showId: item.id });
-      setSelectedShow(details);
-      cachePoster(`show-${details.id}`, details.poster_url ?? item.poster_url);
+      const cacheKey = `show-${details.id}`;
+      const existingCached = posterCache[cacheKey];
+      const effectivePoster = existingCached || details.poster_url || item.poster_url;
+      setSelectedShow({ ...details, poster_url: effectivePoster });
+      if (!existingCached && effectivePoster) {
+        cachePoster(cacheKey, effectivePoster);
+      }
 
       const folderName = formatShowFolder(details.name, details.year, details.id);
       const scan = await invoke<ExistingFoldersScan>("cmd_scan_show_folders", {
@@ -732,13 +991,19 @@ export function App() {
       });
       setHasUndo(await invoke<boolean>("cmd_has_undo"));
       if (res.errors.length > 0) {
-        showToast("err", res.errors[0]);
+        showToast("err", res.errors[0], 20, res.errors);
       } else {
         showToast(
           "ok",
           res.created_dirs_count > 0
             ? `Created folder: ${folderName}`
-            : `Folder already exists: ${folderName}`
+            : `Folder already exists: ${folderName}`,
+          20,
+          [
+            res.created_dirs_count > 0
+              ? `Created: ${fullPath}`
+              : `Already present: ${fullPath}`,
+          ]
         );
         await scanMovieFolderAndFiles(selectedMovie, config.movies_root);
         await refreshLibraryLists(config);
@@ -779,13 +1044,15 @@ export function App() {
       await scanActiveSeasonFiles(scan, activeSeason);
       await refreshLibraryLists(config);
       if (res.errors.length > 0) {
-        showToast("err", res.errors[0]);
+        showToast("err", res.errors[0], 20, res.errors);
       } else {
         showToast(
           "ok",
           res.created_dirs_count > 0
             ? `Created ${res.created_dirs_count} folder(s) for ${selectedShow.name}.`
-            : `All selected folders already exist for ${selectedShow.name}.`
+            : `All selected folders already exist for ${selectedShow.name}.`,
+          20,
+          dirsToCreate.map((d) => `Folder: ${d}`)
         );
       }
     } catch (e) {
@@ -846,7 +1113,17 @@ export function App() {
       if (kind === "video") setShowVideos(sorter);
       else setShowSubs(sorter);
     }
-    showToast("ok", `Smart-sorted ${kind === "video" ? "video" : "subtitle"} files.`, 5);
+    const count =
+      mode === "movies"
+        ? kind === "video"
+          ? movieVideos.length
+          : movieSubs.length
+        : kind === "video"
+        ? showVideos.length
+        : showSubs.length;
+    showToast("ok", `Smart-sorted ${kind === "video" ? "video" : "subtitle"} files.`, 5, [
+      `Ordered ${count} ${kind} file(s) by detected episode number and natural filename order.`,
+    ]);
   };
 
   const regularSeasons = useMemo(
@@ -1153,9 +1430,23 @@ export function App() {
       });
       setHasUndo(await invoke<boolean>("cmd_has_undo"));
       if (res.errors.length > 0) {
-        showToast("err", `Done with ${res.errors.length} issue(s): ${res.errors[0]}`);
+        const detailLines = [
+          ...res.errors.map((err) => `Issue: ${err}`),
+          ...(res.moved_count > 0
+            ? [`Completed ${res.moved_count} other rename(s) before/around the issue.`]
+            : ["No files were changed (all staged moves rolled back safely)."]),
+        ];
+        showToast(
+          "err",
+          `Done with ${res.errors.length} issue(s): ${res.errors[0]}`,
+          20,
+          detailLines
+        );
       } else {
-        showToast("ok", `Renamed ${res.moved_count} file(s).`);
+        const renameDetails = ops.map(
+          (op) => `${basename(op.source)}  →  ${basename(op.destination)}`
+        );
+        showToast("ok", `Renamed ${res.moved_count} file(s).`, 20, renameDetails);
         // Preserve user's checked/unchecked selection across the rescan!
         const currentExcluded =
           mode === "movies" ? new Set(excludedMoviePaths) : new Set(excludedShowPaths);
@@ -1191,6 +1482,7 @@ export function App() {
     selectedMoveIndices: number[],
     selectedDirIndices: number[]
   ) => {
+    const previewSnapshot = undoPreview;
     setUndoBusy(true);
     try {
       const res = await invoke<ExecuteRenameResult>("cmd_undo_selected", {
@@ -1200,11 +1492,33 @@ export function App() {
       setHasUndo(await invoke<boolean>("cmd_has_undo"));
       setUndoPreview(null);
       if (res.errors.length > 0) {
-        showToast("err", `Undo had ${res.errors.length} issue(s): ${res.errors[0]}`);
+        showToast(
+          "err",
+          `Undo had ${res.errors.length} issue(s): ${res.errors[0]}`,
+          20,
+          res.errors
+        );
       } else {
+        const undoDetails: string[] = [];
+        if (previewSnapshot) {
+          selectedMoveIndices.forEach((idx) => {
+            const m = previewSnapshot.moves[idx];
+            if (m) {
+              undoDetails.push(`Restored: ${basename(m.destination)}  →  ${basename(m.source)}`);
+            }
+          });
+          selectedDirIndices.forEach((idx) => {
+            const d = previewSnapshot.created_dirs[idx];
+            if (d) {
+              undoDetails.push(`Removed empty folder: ${d}`);
+            }
+          });
+        }
         showToast(
           "ok",
-          `Restored ${res.moved_count} file(s) and removed ${res.created_dirs_count} empty folder(s).`
+          `Restored ${res.moved_count} file(s) and removed ${res.created_dirs_count} empty folder(s).`,
+          20,
+          undoDetails
         );
         if (selectedMovie) await scanMovieFolderAndFiles(selectedMovie, config.movies_root);
         if (selectedShow) {
@@ -1319,21 +1633,36 @@ export function App() {
     };
   }, [Boolean(pointerDrag)]);
 
-  // Keyboard shortcuts: Esc closes modal or goes back; Ctrl+Z opens Undo preview
+  // Shared one-step-back navigation (used by Esc, Mouse Back button, BrowserBack, and Alt+Left)
+  const goBackOneStep = () => {
+    if (enlargedPoster) setEnlargedPoster(null);
+    else if (showWelcome) handleCloseWelcome();
+    else if (posterPicker) setPosterPicker(null);
+    else if (undoPreview) setUndoPreview(null);
+    else if (showSpecialsModal) setShowSpecialsModal(false);
+    else if (showSettings) setShowSettings(false);
+    else if (mode === "movies" && (selectedMovie || movieResults.length > 0 || movieQuery.trim() !== "")) {
+      handleBackToMainMovie();
+    } else if (mode === "shows" && (selectedShow || showResults.length > 0 || showQuery.trim() !== "")) {
+      handleBackToMainShow();
+    }
+  };
+
+  // Keyboard & Mouse Back button shortcuts (Esc / Mouse Back / BrowserBack / Alt+Left; Ctrl+Z for Undo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
         target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
-      if (e.key === "Escape") {
-        if (showWelcome) handleCloseWelcome();
-        else if (undoPreview) setUndoPreview(null);
-        else if (showSpecialsModal) setShowSpecialsModal(false);
-        else if (enlargedPoster) setEnlargedPoster(null);
-        else if (showSettings) setShowSettings(false);
-        else if (mode === "movies" && selectedMovie) handleBackToMainMovie();
-        else if (mode === "shows" && selectedShow) handleBackToMainShow();
+      if (e.key === "Escape" || (e.altKey && e.key === "ArrowLeft")) {
+        if (e.key !== "Escape") e.preventDefault();
+        goBackOneStep();
+      } else if (e.key === "BrowserBack") {
+        e.preventDefault();
+        if (config.mouse_back_enabled) {
+          goBackOneStep();
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !inInput) {
         if (hasUndo && !undoBusy && !undoPreview) {
           e.preventDefault();
@@ -1341,8 +1670,42 @@ export function App() {
         }
       }
     };
+
+    const onMouseDown = (e: MouseEvent) => {
+      // button === 3 is the side Mouse Back button (XBUTTON1); button === 4 is Forward (XBUTTON2)
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (config.mouse_back_enabled) {
+          goBackOneStep();
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+      }
+    };
+
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("mouseup", onMouseUp, true);
+    window.addEventListener("auxclick", onAuxClick, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("mouseup", onMouseUp, true);
+      window.removeEventListener("auxclick", onAuxClick, true);
+    };
   });
 
   const sortLibraryItems = (items: LocalLibraryItem[], sortBy: LibrarySortMode) => {
@@ -1394,6 +1757,28 @@ export function App() {
 
   const glassCard = isDark ? "fin-glass-dark" : "fin-glass-light";
   const conflictCount = previewRows.filter((r) => !r.excluded && r.hasConflict).length;
+  const hasActiveSelection =
+    (mode === "movies" && Boolean(selectedMovie)) || (mode === "shows" && Boolean(selectedShow));
+  const pendingVideoCount = previewRows.filter(
+    (r) =>
+      r.source.kind === "video" &&
+      !r.excluded &&
+      !r.hasConflict &&
+      r.source.path !== r.destination
+  ).length;
+  const pendingSubCount = previewRows.filter(
+    (r) =>
+      r.source.kind === "subtitle" &&
+      !r.excluded &&
+      !r.hasConflict &&
+      r.source.path !== r.destination
+  ).length;
+  const pendingAllCount = pendingVideoCount + pendingSubCount;
+  const allActiveReady =
+    hasActiveSelection &&
+    pendingAllCount === 0 &&
+    previewRows.length > 0 &&
+    previewRows.some((r) => r.alreadyReady);
 
   return (
     <div
@@ -1409,6 +1794,15 @@ export function App() {
         hasUndo={hasUndo}
         onUndo={handleOpenUndoPreview}
         undoBusy={undoBusy}
+        collapsed={config.sidebar_collapsed ?? true}
+        onToggleCollapse={() =>
+          persistConfig({
+            ...config,
+            sidebar_collapsed: !(config.sidebar_collapsed ?? true),
+          })
+        }
+        updateInfo={updateInfo}
+        onOpenUpdate={() => updateInfo && openExternalUrl(updateInfo.url)}
       />
 
       {/* Main Workspace */}
@@ -1496,6 +1890,30 @@ export function App() {
                     Your Movies ({matchedLibraryMovies.length})
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(config.mouse_back_enabled)}
+                      onClick={() =>
+                        persistConfig({
+                          ...config,
+                          mouse_back_enabled: !config.mouse_back_enabled,
+                        })
+                      }
+                      title="Enable or disable using your mouse's side Back button to go back one screen (off by default)"
+                      className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium bg-white/6 border border-white/15 text-slate-200 hover:bg-white/12 transition-colors"
+                    >
+                      <span
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                          config.mouse_back_enabled
+                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
+                            : "bg-white/20 justify-start"
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                      </span>
+                      <span>Mouse back</span>
+                    </button>
                     <select
                       value={movieSort}
                       onChange={(e) => setMovieSort(e.target.value as LibrarySortMode)}
@@ -1555,6 +1973,7 @@ export function App() {
                         <button
                           key={m.folder_path}
                           type="button"
+                          data-open-folder-path={m.folder_path}
                           onClick={() => handleOpenLocalMovie(m)}
                           className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
                         >
@@ -1562,6 +1981,7 @@ export function App() {
                             <img
                               src={cachedPoster}
                               alt={m.title}
+                              draggable={false}
                               className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
                             />
                           ) : (
@@ -1617,6 +2037,7 @@ export function App() {
                     {visibleUnmatchedMovies.map((m) => (
                       <div
                         key={m.folder_path}
+                        data-open-folder-path={m.folder_path}
                         className="flex flex-col items-start p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 opacity-85"
                         title="Missing release year or TMDb ID — not auto-searched"
                       >
@@ -1668,6 +2089,30 @@ export function App() {
                     Your TV Shows ({matchedLibraryShows.length})
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(config.mouse_back_enabled)}
+                      onClick={() =>
+                        persistConfig({
+                          ...config,
+                          mouse_back_enabled: !config.mouse_back_enabled,
+                        })
+                      }
+                      title="Enable or disable using your mouse's side Back button to go back one screen (off by default)"
+                      className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium bg-white/6 border border-white/15 text-slate-200 hover:bg-white/12 transition-colors"
+                    >
+                      <span
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                          config.mouse_back_enabled
+                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
+                            : "bg-white/20 justify-start"
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                      </span>
+                      <span>Mouse back</span>
+                    </button>
                     <select
                       value={showSort}
                       onChange={(e) => setShowSort(e.target.value as LibrarySortMode)}
@@ -1727,6 +2172,7 @@ export function App() {
                         <button
                           key={s.folder_path}
                           type="button"
+                          data-open-folder-path={s.folder_path}
                           onClick={() => handleOpenLocalShow(s)}
                           className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
                         >
@@ -1734,6 +2180,7 @@ export function App() {
                             <img
                               src={cachedPoster}
                               alt={s.title}
+                              draggable={false}
                               className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
                             />
                           ) : (
@@ -1792,6 +2239,7 @@ export function App() {
                     {visibleUnmatchedShows.map((s) => (
                       <div
                         key={s.folder_path}
+                        data-open-folder-path={s.folder_path}
                         className="flex flex-col items-start p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 opacity-85"
                         title="Missing release year or TVDb ID — not auto-searched"
                       >
@@ -1848,6 +2296,7 @@ export function App() {
                       <img
                         src={m.poster_url}
                         alt={m.title}
+                        draggable={false}
                         className="w-16 h-24 object-cover rounded-lg shrink-0 bg-slate-800 shadow-md"
                       />
                     ) : (
@@ -1891,6 +2340,7 @@ export function App() {
                       <img
                         src={s.poster_url}
                         alt={s.name}
+                        draggable={false}
                         className="w-16 h-24 object-cover rounded-lg shrink-0 bg-slate-800 shadow-md"
                       />
                     ) : (
@@ -1927,18 +2377,19 @@ export function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    setEnlargedPoster({
-                      url: getHighResPosterUrl(selectedMovie.poster_url!),
-                      alt: selectedMovie.title,
-                    })
+                    openEnlargedPoster(
+                      getHighResPosterUrl(selectedMovie.poster_url!),
+                      selectedMovie.title
+                    )
                   }
                   title="Click to enlarge poster"
-                  className="shrink-0 rounded-xl overflow-hidden shadow-lg hover:ring-2 hover:ring-[#FFE1FD]/70 transition-all cursor-zoom-in"
+                  className="shrink-0 w-[72px] h-[108px] rounded-xl overflow-hidden shadow-lg hover:ring-2 hover:ring-[#FFE1FD]/70 transition-all cursor-zoom-in"
                 >
                   <img
                     src={selectedMovie.poster_url}
                     alt={selectedMovie.title}
-                    className="w-[72px] h-[108px] object-cover"
+                    draggable={false}
+                    className="w-full h-full object-cover"
                   />
                 </button>
               ) : (
@@ -1947,7 +2398,7 @@ export function App() {
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
                   <div className="text-xl font-semibold tracking-tight truncate">
                     {selectedMovie.title}{" "}
                     <span className={`font-normal ${isDark ? "text-slate-400" : "text-slate-500"}`}>
@@ -1962,6 +2413,22 @@ export function App() {
                   >
                     <ExternalLink className="w-3 h-3" />
                     TMDb
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openPosterPicker(
+                        "movie",
+                        selectedMovie.id,
+                        selectedMovie.title,
+                        selectedMovie.poster_url
+                      )
+                    }
+                    title="Pick an alternate official poster from TMDb (or reset to automatic default)"
+                    className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border bg-white/6 border-white/14 text-slate-200 hover:bg-white/14 hover:text-white transition-colors"
+                  >
+                    <ImageIcon className="w-3 h-3" />
+                    Change poster
                   </button>
                 </div>
                 <div className="flex items-center gap-2.5 mt-1.5 flex-wrap">
@@ -2074,18 +2541,19 @@ export function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      setEnlargedPoster({
-                        url: getHighResPosterUrl(selectedShow.poster_url!),
-                        alt: selectedShow.name,
-                      })
+                      openEnlargedPoster(
+                        getHighResPosterUrl(selectedShow.poster_url!),
+                        selectedShow.name
+                      )
                     }
                     title="Click to enlarge poster"
-                    className="shrink-0 rounded-xl overflow-hidden shadow-lg hover:ring-2 hover:ring-[#FFE1FD]/70 transition-all cursor-zoom-in"
+                    className="shrink-0 w-[72px] h-[108px] rounded-xl overflow-hidden shadow-lg hover:ring-2 hover:ring-[#FFE1FD]/70 transition-all cursor-zoom-in"
                   >
                     <img
                       src={selectedShow.poster_url}
                       alt={selectedShow.name}
-                      className="w-[72px] h-[108px] object-cover"
+                      draggable={false}
+                      className="w-full h-full object-cover"
                     />
                   </button>
                 ) : (
@@ -2094,7 +2562,7 @@ export function App() {
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2.5 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <div className="text-xl font-semibold tracking-tight truncate">
                       {selectedShow.name}{" "}
                       <span className={`font-normal ${isDark ? "text-slate-400" : "text-slate-500"}`}>
@@ -2109,6 +2577,22 @@ export function App() {
                     >
                       <ExternalLink className="w-3 h-3" />
                       TVDb
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPosterPicker(
+                          "show",
+                          selectedShow.id,
+                          selectedShow.name,
+                          selectedShow.poster_url
+                        )
+                      }
+                      title="Pick an alternate official poster from TVDb (or reset to automatic default)"
+                      className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium border bg-white/6 border-white/14 text-slate-200 hover:bg-white/14 hover:text-white transition-colors"
+                    >
+                      <ImageIcon className="w-3 h-3" />
+                      Change poster
                     </button>
                   </div>
                   <div className="flex items-center gap-2.5 mt-1.5 flex-wrap">
@@ -2150,11 +2634,94 @@ export function App() {
                       </span>
                     )}
                   </div>
-                  {folderScan?.show_folder_exists && (
-                    <div className="text-[11px] mt-1.5 text-slate-300/80">
-                      Currently viewing {activeSeason === 0 ? "Specials" : `Season ${activeSeason}`}: {showVideos.length} video(s), {showSubs.length} subtitle(s) found
-                    </div>
-                  )}
+                  {folderScan?.show_folder_exists && (() => {
+                    const activeSeasonInfo = selectedShow.seasons.find(
+                      (se) => se.season_number === activeSeason
+                    );
+                    const expectedCount = activeSeasonInfo?.episode_count ?? 0;
+                    const coveredVideos = showVideos.reduce(
+                      (sum, v) => sum + (twoPartPaths.has(v.path) ? 2 : 1),
+                      0
+                    );
+                    const coveredSubs = showSubs.reduce(
+                      (sum, s) => sum + (twoPartPaths.has(s.path) ? 2 : 1),
+                      0
+                    );
+                    const isSpecials = activeSeason === 0;
+                    const hasAnyFiles = showVideos.length > 0 || showSubs.length > 0;
+                    const epsComplete = !isSpecials && expectedCount > 0 && coveredVideos === expectedCount;
+                    const epsMissing = !isSpecials && expectedCount > 0 && coveredVideos > 0 && coveredVideos < expectedCount;
+                    const epsExtra = !isSpecials && expectedCount > 0 && coveredVideos > expectedCount;
+                    const subsMatchVideos = showVideos.length > 0 && coveredSubs === coveredVideos;
+                    const subsMismatch = showVideos.length > 0 && coveredSubs !== coveredVideos;
+                    const allComplete = epsComplete && coveredSubs === expectedCount;
+
+                    return (
+                      <div
+                        className="flex items-center gap-2 flex-wrap text-[11px] mt-1.5 text-slate-300/80"
+                        title="Compared against TVDb's official episode count for this season (2-part episodes count as 2)"
+                      >
+                        <span>
+                          Currently viewing {isSpecials ? "Specials" : `Season ${activeSeason}`}:
+                        </span>
+                        {expectedCount > 0 ? (
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-medium ${
+                              allComplete
+                                ? "bg-emerald-500/14 border-emerald-400/30 text-emerald-300"
+                                : !hasAnyFiles
+                                ? "bg-white/5 border-white/10 text-slate-300/80"
+                                : epsMissing || epsExtra || subsMismatch
+                                ? "bg-amber-500/12 border-amber-400/30 text-amber-200"
+                                : "bg-white/6 border-white/12 text-slate-200"
+                            }`}
+                          >
+                            {allComplete && <Check className="w-3 h-3 stroke-[3] text-emerald-400" />}
+                            <span
+                              className={
+                                epsComplete && !allComplete ? "text-emerald-300" : undefined
+                              }
+                            >
+                              {coveredVideos} / {expectedCount}{" "}
+                              {isSpecials
+                                ? expectedCount === 1
+                                  ? "special"
+                                  : "specials"
+                                : expectedCount === 1
+                                ? "episode"
+                                : "episodes"}
+                              {epsMissing
+                                ? ` (${expectedCount - coveredVideos} missing)`
+                                : epsExtra
+                                ? ` (${coveredVideos - expectedCount} extra)`
+                                : ""}
+                            </span>
+                            <span className="opacity-50">•</span>
+                            <span
+                              className={
+                                subsMatchVideos
+                                  ? "text-emerald-300"
+                                  : subsMismatch
+                                  ? "text-amber-300"
+                                  : undefined
+                              }
+                            >
+                              {coveredSubs} {coveredSubs === 1 ? "sub" : "subs"}
+                              {subsMismatch && coveredSubs < coveredVideos
+                                ? ` (${coveredVideos - coveredSubs} missing)`
+                                : subsMismatch && coveredSubs > coveredVideos
+                                ? ` (${coveredSubs - coveredVideos} extra)`
+                                : ""}
+                            </span>
+                          </span>
+                        ) : (
+                          <span>
+                            {showVideos.length} video(s), {showSubs.length} subtitle(s) found
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
@@ -2621,14 +3188,32 @@ export function App() {
                             <ArrowUpDown className="w-3 h-3" />
                             Smart Sort
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRenameExecute("video")}
-                            disabled={executing || videoRows.length === 0}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 disabled:opacity-45 transition-all"
-                          >
-                            Rename Videos
-                          </button>
+                          {(() => {
+                            const videosAllReady =
+                              pendingVideoCount === 0 &&
+                              videoRows.length > 0 &&
+                              videoRows.some((r) => r.alreadyReady);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleRenameExecute("video")}
+                                disabled={executing || pendingVideoCount === 0}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
+                                  videosAllReady
+                                    ? "bg-emerald-500/18 border border-emerald-400/35 text-emerald-300 cursor-default"
+                                    : "text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 disabled:opacity-45"
+                                }`}
+                              >
+                                {executing
+                                  ? "Renaming..."
+                                  : pendingVideoCount > 0
+                                  ? `Rename Videos (${pendingVideoCount})`
+                                  : videosAllReady
+                                  ? "All Ready"
+                                  : "Rename Videos (0)"}
+                              </button>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -2687,14 +3272,32 @@ export function App() {
                             <ArrowUpDown className="w-3 h-3" />
                             Smart Sort
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRenameExecute("subtitle")}
-                            disabled={executing || subRows.length === 0}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 disabled:opacity-45 transition-all"
-                          >
-                            Rename Subtitles
-                          </button>
+                          {(() => {
+                            const subsAllReady =
+                              pendingSubCount === 0 &&
+                              subRows.length > 0 &&
+                              subRows.some((r) => r.alreadyReady);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleRenameExecute("subtitle")}
+                                disabled={executing || pendingSubCount === 0}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
+                                  subsAllReady
+                                    ? "bg-emerald-500/18 border border-emerald-400/35 text-emerald-300 cursor-default"
+                                    : "text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 disabled:opacity-45"
+                                }`}
+                              >
+                                {executing
+                                  ? "Renaming..."
+                                  : pendingSubCount > 0
+                                  ? `Rename Subtitles (${pendingSubCount})`
+                                  : subsAllReady
+                                  ? "All Ready"
+                                  : "Rename Subtitles (0)"}
+                              </button>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -2783,13 +3386,13 @@ export function App() {
             )}
         </div>
 
-        {/* Stacked toast notifications with live countdown, 1.5s fade-out, and manual pink X */}
+        {/* Stacked toast notifications with live countdown, expandable Details, 1.5s fade-out, and manual pink X */}
         {toasts.length > 0 && (
           <div className="px-6 pb-2 shrink-0 flex flex-col gap-1.5">
             {toasts.map((t) => (
               <div
                 key={t.id}
-                className={`rounded-xl px-3.5 py-2 text-xs font-medium flex items-center gap-2.5 border transition-opacity ease-out ${
+                className={`rounded-xl px-3.5 py-2 text-xs font-medium border transition-opacity ease-out ${
                   t.fading ? "opacity-0 duration-[1500ms]" : "opacity-100 duration-200"
                 } ${
                   t.type === "ok"
@@ -2797,29 +3400,58 @@ export function App() {
                     : "bg-rose-500/14 border-rose-400/35 text-rose-100"
                 }`}
               >
-                <span
-                  className={`shrink-0 font-mono text-[11px] px-1.5 py-0.5 rounded-md min-w-[34px] text-center ${
-                    t.type === "ok"
-                      ? "bg-emerald-400/20 text-emerald-300"
-                      : "bg-rose-400/20 text-rose-300"
-                  }`}
-                >
-                  {t.secondsLeft}s
-                </span>
-                {t.type === "ok" ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`shrink-0 font-mono text-[11px] px-1.5 py-0.5 rounded-md min-w-[34px] text-center ${
+                      t.type === "ok"
+                        ? "bg-emerald-400/20 text-emerald-300"
+                        : "bg-rose-400/20 text-rose-300"
+                    }`}
+                    title={t.expanded ? "Timer paused while viewing details" : undefined}
+                  >
+                    {t.expanded ? "⏸" : `${t.secondsLeft}s`}
+                  </span>
+                  {t.type === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                  )}
+                  <span className="flex-1 min-w-0">{t.text}</span>
+                  {t.details && t.details.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleToastDetails(t.id)}
+                      title={t.expanded ? "Hide notification details" : "Show detailed info (pauses timer)"}
+                      className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium bg-white/10 hover:bg-white/18 text-white/90 border border-white/15 transition-colors"
+                    >
+                      <Info className="w-3 h-3" />
+                      <span>{t.expanded ? "Hide info" : "Info"}</span>
+                      <ChevronDown
+                        className={`w-3 h-3 transition-transform duration-200 ${
+                          t.expanded ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => dismissToastImmediate(t.id)}
+                    title="Close notification"
+                    className="shrink-0 p-1 rounded-md text-[#FFB8F5] hover:text-white hover:bg-[#FF8FE8]/25 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                  </button>
+                </div>
+
+                {t.expanded && t.details && t.details.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-white/15 max-h-40 overflow-y-auto fin-scroll space-y-1 pr-1 font-mono text-[11px] font-normal text-slate-100/90">
+                    {t.details.map((line, i) => (
+                      <div key={i} className="break-all leading-relaxed">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
                 )}
-                <span className="flex-1 min-w-0">{t.text}</span>
-                <button
-                  type="button"
-                  onClick={() => dismissToastImmediate(t.id)}
-                  title="Close notification"
-                  className="shrink-0 p-1 rounded-md text-[#FFB8F5] hover:text-white hover:bg-[#FF8FE8]/25 transition-colors"
-                >
-                  <X className="w-3.5 h-3.5 stroke-[2.5]" />
-                </button>
               </div>
             ))}
           </div>
@@ -2890,14 +3522,42 @@ export function App() {
                 {conflictCount} conflict{conflictCount > 1 ? "s" : ""} skipped
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => handleRenameExecute()}
-              disabled={executing}
-              className="px-5 py-2 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 shadow-lg shadow-[#6367FF]/30 transition-all disabled:opacity-60"
-            >
-              {executing ? "Renaming..." : "Rename Files"}
-            </button>
+            {(() => {
+              const needsMovieSrtPick =
+                mode === "movies" &&
+                Boolean(selectedMovie) &&
+                movieSubs.length > 1 &&
+                !selectedMovieSrt &&
+                pendingVideoCount === 0;
+              const disabled = executing || !hasActiveSelection || pendingAllCount === 0;
+              return (
+                <button
+                  type="button"
+                  onClick={() => handleRenameExecute()}
+                  disabled={disabled}
+                  className={`px-5 py-2 rounded-xl text-sm font-semibold transition-all flex items-center gap-1.5 ${
+                    allActiveReady
+                      ? "bg-emerald-500/18 border border-emerald-400/35 text-emerald-300 cursor-default"
+                      : needsMovieSrtPick
+                      ? "bg-amber-500/18 border border-amber-400/35 text-amber-200 cursor-default"
+                      : "text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 shadow-lg shadow-[#6367FF]/30 disabled:opacity-45 disabled:shadow-none"
+                  }`}
+                >
+                  {allActiveReady && <Check className="w-4 h-4 stroke-[2.5]" />}
+                  {executing
+                    ? "Renaming..."
+                    : !hasActiveSelection
+                    ? "Rename Files"
+                    : pendingAllCount > 0
+                    ? `Rename Files (${pendingAllCount})`
+                    : needsMovieSrtPick
+                    ? "Pick an SRT"
+                    : allActiveReady
+                    ? "All Ready"
+                    : "Rename Files (0)"}
+                </button>
+              );
+            })()}
           </div>
         </footer>
       </main>
@@ -2908,8 +3568,24 @@ export function App() {
           dataDir={dataDir}
           onSave={persistConfig}
           onOpenWelcome={() => setShowWelcome(true)}
+          onOpenExternalUrl={openExternalUrl}
           onClose={() => setShowSettings(false)}
           theme={config.theme}
+        />
+      )}
+
+      {posterPicker && (
+        <PosterPickerModal
+          title={posterPicker.title}
+          sourceLabel={posterPicker.sourceLabel}
+          posters={posterPicker.posters}
+          loading={posterPicker.loading}
+          resetting={posterPicker.resetting}
+          error={posterPicker.error}
+          currentUrl={posterPicker.currentUrl}
+          onSelect={handleSelectCustomPoster}
+          onResetToDefault={handleResetPosterToDefault}
+          onClose={() => setPosterPicker(null)}
         />
       )}
 
@@ -2920,29 +3596,152 @@ export function App() {
         />
       )}
 
-      {/* High-res poster lightbox — contained inside the app window; any click closes it */}
+      {/* High-res poster lightbox — mouse wheel zoom in/out (clamped >= 1x default size), drag to pan when zoomed, click to close */}
       {enlargedPoster && (
         <div
-          onClick={() => setEnlargedPoster(null)}
-          className="fixed inset-0 z-[90] flex items-center justify-center p-8 bg-black/75 backdrop-blur-md cursor-zoom-out overflow-hidden"
+          onWheel={(e) => {
+            e.stopPropagation();
+            const step = e.deltaY < 0 ? 0.25 : -0.25;
+            setPosterZoom((prev) => {
+              const next = Math.min(4, Math.max(1, Math.round((prev + step) * 100) / 100));
+              if (next <= 1) {
+                setPosterPan({ x: 0, y: 0 });
+                setPosterQuickZoomReturn(null);
+              } else if (posterQuickZoomReturn && next <= posterQuickZoomReturn.zoom) {
+                setPosterQuickZoomReturn(null);
+              }
+              return next;
+            });
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            // If the right-click menu is open, let this click only dismiss the menu instead of zooming/closing
+            if (contextMenuOpenRef.current) {
+              suppressNextLightboxCloseRef.current = true;
+              return;
+            }
+            suppressNextLightboxCloseRef.current = false;
+            const startedOnImage = (e.target as HTMLElement | null)?.tagName === "IMG";
+            posterPanDragRef.current = {
+              active: posterZoom > 1,
+              startedOnImage,
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: posterPan.x,
+              origY: posterPan.y,
+              moved: false,
+            };
+            if (posterZoom > 1) setIsPanningPoster(true);
+          }}
+          onPointerMove={(e) => {
+            const drag = posterPanDragRef.current;
+            if (!drag.active) return;
+            const dx = e.clientX - drag.startX;
+            const dy = e.clientY - drag.startY;
+            if (Math.hypot(dx, dy) > 5) {
+              drag.moved = true;
+            }
+            if (drag.moved) {
+              setPosterPan({ x: drag.origX + dx, y: drag.origY + dy });
+            }
+          }}
+          onPointerUp={(e) => {
+            if (e.button !== 0) return;
+            if (suppressNextLightboxCloseRef.current) {
+              suppressNextLightboxCloseRef.current = false;
+              return;
+            }
+            const wasDrag = posterPanDragRef.current.moved;
+            const startedOnImage = posterPanDragRef.current.startedOnImage;
+            posterPanDragRef.current.active = false;
+            posterPanDragRef.current.moved = false;
+            posterPanDragRef.current.startedOnImage = false;
+            setIsPanningPoster(false);
+            if (!wasDrag) {
+              if (startedOnImage) {
+                // Left-clicking the poster toggles +100% zoom once, then back to previous zoom/pan
+                handleTogglePosterQuickZoom();
+              } else {
+                // Clicking outside the poster closes the lightbox
+                setEnlargedPoster(null);
+              }
+            }
+          }}
+          className="fixed inset-0 z-[90] flex items-center justify-center p-8 bg-black/78 backdrop-blur-md overflow-hidden select-none cursor-default"
         >
           <button
             type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               setEnlargedPoster(null);
             }}
             title="Close (Esc)"
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 border border-[#FFE1FD]/40 text-[#FFE1FD] hover:bg-[#FF8FE8]/30 hover:text-white transition-colors"
+            className="absolute top-4 right-4 z-10 p-2 rounded-full bg-white/10 border border-[#FFE1FD]/40 text-[#FFE1FD] hover:bg-[#FF8FE8]/30 hover:text-white transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
-          <img
-            src={enlargedPoster.url}
-            alt={enlargedPoster.alt}
-            className="max-w-full max-h-full w-auto h-auto object-contain rounded-2xl shadow-2xl shadow-black/70 border border-white/15"
-            draggable={false}
-          />
+
+          {(() => {
+            const urlExtMatch = enlargedPoster.url.match(/\.(jpe?g|png|webp)(?:[?#].*)?$/i);
+            const saveExt = urlExtMatch ? urlExtMatch[1].toLowerCase() : "jpg";
+            const safeBase = sanitizeWindowsName(enlargedPoster.alt) || "poster";
+            const quickZoomActive = posterQuickZoomReturn !== null;
+            return (
+              <img
+                src={enlargedPoster.url}
+                alt={enlargedPoster.alt}
+                data-save-image-url={enlargedPoster.url}
+                data-save-image-name={`${safeBase}.${saveExt}`}
+                style={{
+                  transform: `translate3d(${posterPan.x}px, ${posterPan.y}px, 0) scale(${posterZoom})`,
+                  transition: isPanningPoster
+                    ? "none"
+                    : "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+                }}
+                className={`max-w-full max-h-full w-auto h-auto object-contain rounded-2xl shadow-2xl shadow-black/70 border border-white/15 will-change-transform ${
+                  isPanningPoster
+                    ? "cursor-grabbing"
+                    : quickZoomActive
+                    ? "cursor-zoom-out"
+                    : "cursor-zoom-in"
+                }`}
+                draggable={false}
+              />
+            );
+          })()}
+
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            className="absolute bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#15122b]/85 border border-white/15 text-[11px] text-slate-200 shadow-lg backdrop-blur-md"
+          >
+            <ZoomIn className="w-3.5 h-3.5 text-[#D3C9FF]" />
+            <span className="font-mono">{Math.round(posterZoom * 100)}%</span>
+            <span className="text-slate-400">•</span>
+            <span className="text-slate-300">
+              {posterQuickZoomReturn !== null
+                ? `Click poster to return to ${Math.round(posterQuickZoomReturn.zoom * 100)}% • Drag to pan`
+                : posterZoom > 1
+                ? "Click poster for +100% • Drag to pan • Click outside to close"
+                : "Click poster to zoom +100% • Scroll to zoom • Right-click to save"}
+            </span>
+            {posterZoom > 1 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPosterZoom(1);
+                  setPosterPan({ x: 0, y: 0 });
+                  setPosterQuickZoomReturn(null);
+                }}
+                className="ml-1 px-2 py-0.5 rounded-full bg-white/12 hover:bg-white/22 text-white text-[10px] font-medium transition-colors cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -2964,7 +3763,10 @@ export function App() {
         />
       )}
 
-      <ContextMenu />
+      <ContextMenu
+        onSaveImage={handleSavePosterImage}
+        onOpenChange={handleContextMenuOpenChange}
+      />
 
       {/* Floating pill following mouse while dragging a video/subtitle row */}
       {pointerDrag && (

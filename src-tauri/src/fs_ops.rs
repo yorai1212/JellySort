@@ -445,13 +445,44 @@ fn ensure_dir_tracking(dir: &Path, created_dirs: &mut Vec<String>) -> Result<(),
     Ok(())
 }
 
+fn friendly_io_error(path: &Path, err: &std::io::Error) -> String {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    // Windows ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33) or Linux EBUSY (16)
+    let is_locked = matches!(err.raw_os_error(), Some(32) | Some(33) | Some(16));
+    if is_locked {
+        format!(
+            "Could not rename '{name}' — file is currently open in another app (like VLC or Jellyfin). Close it and try again."
+        )
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+        format!(
+            "Permission denied on '{name}' — check if the file is open in another app or read-only."
+        )
+    } else {
+        format!("Failed to rename '{name}': {err}")
+    }
+}
+
 fn move_file_safe(src: &Path, dst: &Path) -> Result<(), String> {
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match fs::rename(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(e) => {
+            // If file is locked or permission denied, do NOT attempt copy+delete fallback
+            if matches!(e.raw_os_error(), Some(32) | Some(33) | Some(16))
+                || e.kind() == std::io::ErrorKind::PermissionDenied
+            {
+                return Err(friendly_io_error(src, &e));
+            }
+        }
     }
     // Cross-drive move fallback (e.g., C:\Downloads -> E:\Movies and TV Shows)
-    fs::copy(src, dst).map_err(|e| format!("Failed to copy '{}': {e}", src.display()))?;
-    fs::remove_file(src).map_err(|e| format!("Copied file but failed to remove original '{}': {e}", src.display()))?;
+    fs::copy(src, dst).map_err(|e| friendly_io_error(src, &e))?;
+    fs::remove_file(src).map_err(|e| {
+        let _ = fs::remove_file(dst);
+        friendly_io_error(src, &e)
+    })?;
     Ok(())
 }
 
@@ -515,20 +546,38 @@ pub fn execute_renames(
         valid_ops.push(op);
     }
 
-    // Phase 1: Move all valid sources to unique temporary sibling paths
+    // Phase 1: Move all valid sources to unique temporary sibling paths.
+    // If any file is locked/fails to stage, roll back all staged files cleanly so nothing is half-swapped!
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut staged: Vec<(RenameOperation, PathBuf)> = Vec::new();
+    let mut phase1_failed = false;
     for (idx, op) in valid_ops.into_iter().enumerate() {
         let src = Path::new(&op.source);
         let parent = src.parent().unwrap_or_else(|| Path::new("."));
         let tmp = parent.join(format!(".jellysort_tmp_{stamp}_{idx}"));
         match move_file_safe(src, &tmp) {
             Ok(()) => staged.push((op, tmp)),
-            Err(e) => errors.push(e),
+            Err(e) => {
+                errors.push(e);
+                phase1_failed = true;
+                break;
+            }
         }
+    }
+
+    if phase1_failed {
+        // Safely restore every staged temp file back to its original path
+        for (op, tmp) in staged.into_iter().rev() {
+            let _ = move_file_safe(&tmp, Path::new(&op.source));
+        }
+        return Ok(ExecuteRenameResult {
+            moved_count: 0,
+            created_dirs_count: created_dirs.len(),
+            errors,
+        });
     }
 
     // Phase 2: Move each staged temp file to its final destination

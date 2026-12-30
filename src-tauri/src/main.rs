@@ -14,9 +14,32 @@ use fs_ops::{
     ExistingFoldersScan, LocalLibraryItem, LocalMediaFile, RenameOperation, UndoLog,
 };
 use sanitize::sanitize_windows_name;
-use tmdb::{get_movie_poster, search_movies, MovieSearchResult};
-use tvdb::{get_show_details, search_shows, ShowDetails, ShowSearchResult};
+use serde::{Deserialize, Serialize};
+use tmdb::{get_movie_poster, get_movie_posters, search_movies, test_tmdb_key, MovieSearchResult};
+use tvdb::{get_show_details, get_show_posters, search_shows, test_tvdb_key, ShowDetails, ShowSearchResult};
 use tauri::{LogicalSize, Manager, WindowEvent};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UpdateInfo {
+    version: String,
+    url: String,
+}
+
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
+    let mut parts = clean.split('.').map(|s| {
+        s.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
 
 #[tauri::command]
 fn cmd_load_config() -> AppConfig {
@@ -48,6 +71,61 @@ async fn cmd_fetch_movie_poster(movie_id: i64) -> Result<Option<String>, String>
 async fn cmd_search_movies(query: String) -> Result<Vec<MovieSearchResult>, String> {
     let cfg = load_config();
     search_movies(&cfg.tmdb_api_key, &query).await
+}
+
+#[tauri::command]
+async fn cmd_test_tmdb_key(api_key: String) -> Result<bool, String> {
+    test_tmdb_key(&api_key).await
+}
+
+#[tauri::command]
+async fn cmd_test_tvdb_key(api_key: String) -> Result<bool, String> {
+    test_tvdb_key(&api_key).await
+}
+
+#[tauri::command]
+async fn cmd_get_movie_posters(movie_id: i64) -> Result<Vec<String>, String> {
+    let cfg = load_config();
+    get_movie_posters(&cfg.tmdb_api_key, movie_id).await
+}
+
+#[tauri::command]
+async fn cmd_get_show_posters(show_id: i64) -> Result<Vec<String>, String> {
+    let cfg = load_config();
+    get_show_posters(&cfg.tvdb_api_key, show_id).await
+}
+
+#[tauri::command]
+async fn cmd_check_github_update() -> Option<UpdateInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api.github.com/repos/yorai1212/JellySort/releases/latest")
+        .header("User-Agent", format!("JellySort/{}", env!("CARGO_PKG_VERSION")))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct GhRelease {
+        tag_name: String,
+        html_url: String,
+    }
+    let rel: GhRelease = resp.json().await.ok()?;
+    let current = parse_semver_tuple(env!("CARGO_PKG_VERSION"));
+    let latest = parse_semver_tuple(&rel.tag_name);
+    if latest > current {
+        Some(UpdateInfo {
+            version: rel.tag_name,
+            url: rel.html_url,
+        })
+    } else {
+        None
+    }
 }
 
 #[tauri::command]
@@ -112,6 +190,44 @@ fn cmd_open_in_explorer(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to open file manager: {e}"))?;
     }
+    Ok(())
+}
+
+#[tauri::command]
+async fn cmd_download_image_to(url: String, dest_path: String) -> Result<(), String> {
+    let trimmed_url = url.trim();
+    if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
+        return Err("Invalid image URL.".to_string());
+    }
+    let trimmed_dest = dest_path.trim();
+    if trimmed_dest.is_empty() {
+        return Err("No destination file path selected.".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+    let resp = client
+        .get(trimmed_url)
+        .header("User-Agent", format!("JellySort/{}", env!("CARGO_PKG_VERSION")))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download poster image: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Image server returned HTTP {}.", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read image data: {e}"))?;
+    if let Some(parent) = std::path::Path::new(trimmed_dest).parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create destination folder: {e}"))?;
+        }
+    }
+    std::fs::write(trimmed_dest, &bytes)
+        .map_err(|e| format!("Failed to save image file: {e}"))?;
     Ok(())
 }
 
@@ -253,11 +369,17 @@ fn main() {
             cmd_sanitize_name,
             cmd_fetch_movie_poster,
             cmd_search_movies,
+            cmd_test_tmdb_key,
+            cmd_test_tvdb_key,
+            cmd_get_movie_posters,
+            cmd_get_show_posters,
+            cmd_check_github_update,
             cmd_search_shows,
             cmd_get_show_details,
             cmd_list_media_files,
             cmd_open_external_url,
             cmd_open_in_explorer,
+            cmd_download_image_to,
             cmd_list_cached_posters,
             cmd_save_cached_poster,
             cmd_list_library_movies,

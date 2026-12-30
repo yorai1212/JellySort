@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default permissions for JellySort","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-set-size","core:window:allow-outer-size","core:window:allow-inner-size","dialog:default","dialog:allow-open"]}}
+{"default":{"identifier":"default","description":"Default permissions for JellySort","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-set-size","core:window:allow-outer-size","core:window:allow-inner-size","dialog:default","dialog:allow-open","dialog:allow-save"]}}

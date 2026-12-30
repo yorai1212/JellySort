@@ -13,6 +13,13 @@ export interface AppConfig {
   window_height: number;
   show_episode_titles?: Record<string, boolean>;
   has_seen_welcome?: boolean;
+  sidebar_collapsed?: boolean;
+  mouse_back_enabled?: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  url: string;
 }
 
 export interface MovieSearchResult {

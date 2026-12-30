@@ -26,6 +26,79 @@ struct TmdbMovieItem {
     overview: Option<String>,
 }
 
+fn is_bearer_token(key: &str) -> bool {
+    key.len() > 45 && key.contains('.')
+}
+
+pub async fn test_tmdb_key(api_key: &str) -> Result<bool, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("Enter a TMDb API key first.".to_string());
+    }
+    let client = reqwest::Client::new();
+    let url = "https://api.themoviedb.org/3/configuration";
+    let req = if is_bearer_token(key) {
+        client.get(url).bearer_auth(key)
+    } else {
+        client.get(url).query(&[("api_key", key)])
+    };
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Network error contacting TMDb: {e}"))?;
+    if resp.status().is_success() {
+        Ok(true)
+    } else {
+        Err(format!("Invalid TMDb key (HTTP {}).", resp.status().as_u16()))
+    }
+}
+
+pub async fn get_movie_posters(api_key: &str, movie_id: i64) -> Result<Vec<String>, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("TMDb API key is missing. Add it in Settings.".to_string());
+    }
+    let client = reqwest::Client::new();
+    let url = format!("https://api.themoviedb.org/3/movie/{movie_id}/images");
+    let req = if is_bearer_token(key) {
+        client.get(&url).bearer_auth(key)
+    } else {
+        client.get(&url).query(&[("api_key", key)])
+    };
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Network error fetching posters: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("TMDb images error ({}).", resp.status()));
+    }
+    #[derive(Deserialize)]
+    struct ImagesResp {
+        posters: Option<Vec<PosterItem>>,
+    }
+    #[derive(Deserialize)]
+    struct PosterItem {
+        file_path: String,
+        iso_639_1: Option<String>,
+    }
+    let parsed: ImagesResp = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse TMDb images: {e}"))?;
+    let mut list = parsed.posters.unwrap_or_default();
+    // Prefer English & textless posters first
+    list.sort_by_key(|p| match p.iso_639_1.as_deref() {
+        Some("en") => 0,
+        None => 1,
+        _ => 2,
+    });
+    Ok(list
+        .into_iter()
+        .take(30)
+        .map(|p| format!("https://image.tmdb.org/t/p/w342{}", p.file_path))
+        .collect())
+}
+
 pub async fn get_movie_poster(api_key: &str, movie_id: i64) -> Result<Option<String>, String> {
     let key = api_key.trim();
     if key.is_empty() {
@@ -76,7 +149,7 @@ pub async fn search_movies(api_key: &str, query: &str) -> Result<Vec<MovieSearch
     }
 
     let client = reqwest::Client::new();
-    let is_bearer = key.len() > 45 && key.contains('.');
+    let is_bearer = is_bearer_token(key);
     let mut results: Vec<MovieSearchResult> = Vec::new();
 
     // If the user typed a TMDb ID (e.g. "180" or "tmdbid-180"), look up that exact movie first!

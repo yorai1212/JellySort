@@ -1,15 +1,38 @@
 import React, { useEffect, useState } from "react";
-import { Scissors, Copy, ClipboardPaste, FileText } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Scissors,
+  Copy,
+  ClipboardPaste,
+  FileText,
+  FolderOpen,
+  Download,
+} from "lucide-react";
+
+interface ContextMenuProps {
+  onSaveImage?: (url: string, suggestedName: string) => void;
+  onOpenChange?: (open: boolean) => void;
+}
 
 interface MenuState {
   x: number;
   y: number;
   target: HTMLInputElement | HTMLTextAreaElement | null;
   hasSelection: boolean;
+  folderPath: string | null;
+  saveImageUrl: string | null;
+  saveImageName: string | null;
 }
 
-export const ContextMenu: React.FC = () => {
+export const ContextMenu: React.FC<ContextMenuProps> = ({
+  onSaveImage,
+  onOpenChange,
+}) => {
   const [menu, setMenu] = useState<MenuState | null>(null);
+
+  useEffect(() => {
+    onOpenChange?.(Boolean(menu));
+  }, [menu, onOpenChange]);
 
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
@@ -26,14 +49,24 @@ export const ContextMenu: React.FC = () => {
         el.selectionEnd !== null &&
         el.selectionEnd > el.selectionStart;
 
-      // Only show our minimal menu if there's an editable input or selected text
-      if (!isEditable && !selText) {
+      const folderEl = el?.closest<HTMLElement>("[data-open-folder-path]");
+      const folderPath = folderEl?.dataset.openFolderPath || null;
+
+      const saveImgEl = el?.closest<HTMLElement>("[data-save-image-url]");
+      const saveImageUrl = saveImgEl?.dataset.saveImageUrl || null;
+      const saveImageName = saveImgEl?.dataset.saveImageName || null;
+
+      // Only show our minimal menu if there's an editable input, selected text, library card folder, or enlarged poster
+      if (!isEditable && !selText && !folderPath && !saveImageUrl) {
         setMenu(null);
         return;
       }
 
       const menuW = 260;
-      const menuH = isEditable ? 204 : 62;
+      const menuH =
+        (isEditable ? 204 : selText ? 62 : 0) +
+        (folderPath ? 52 : 0) +
+        (saveImageUrl ? 52 : 0);
       const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
       const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
 
@@ -42,6 +75,9 @@ export const ContextMenu: React.FC = () => {
         y: Math.max(8, y),
         target: isEditable ? el : null,
         hasSelection: hasInputSelection || selText.length > 0,
+        folderPath,
+        saveImageUrl,
+        saveImageName,
       });
     };
 
@@ -127,8 +163,29 @@ export const ContextMenu: React.FC = () => {
     setMenu(null);
   };
 
+  const handleOpenFolder = async () => {
+    if (!menu.folderPath) return;
+    const targetPath = menu.folderPath;
+    setMenu(null);
+    try {
+      await invoke("cmd_open_in_explorer", { path: targetPath });
+    } catch {
+      // ignore if folder no longer exists
+    }
+  };
+
+  const handleSaveImage = () => {
+    if (!menu.saveImageUrl) return;
+    const url = menu.saveImageUrl;
+    const name = menu.saveImageName || "poster.jpg";
+    setMenu(null);
+    onSaveImage?.(url, name);
+  };
+
   const itemCls =
     "w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs text-slate-100 hover:bg-[#6367FF]/28 transition-colors text-left disabled:opacity-40 disabled:hover:bg-transparent";
+
+  const showTextItems = Boolean(menu.target || menu.hasSelection);
 
   return (
     <div
@@ -138,8 +195,36 @@ export const ContextMenu: React.FC = () => {
         backdropFilter: "blur(24px)",
       }}
       onMouseDown={(e) => e.stopPropagation()}
-      className="fixed z-[100] w-[260px] rounded-xl p-1.5 bg-[#121327]/95 border border-[#8494FF]/28 shadow-2xl shadow-black/60"
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      className="fixed z-[110] w-[260px] rounded-xl p-1.5 bg-[#121327]/95 border border-[#8494FF]/28 shadow-2xl shadow-black/60"
     >
+      {menu.saveImageUrl && (
+        <button
+          type="button"
+          onClick={handleSaveImage}
+          className={itemCls}
+        >
+          <Download className="w-3.5 h-3.5 text-[#FFE1FD]" />
+          Save image to...
+        </button>
+      )}
+      {menu.saveImageUrl && (menu.folderPath || showTextItems) && (
+        <div className="my-1 border-t border-white/10" />
+      )}
+      {menu.folderPath && (
+        <button
+          type="button"
+          onClick={handleOpenFolder}
+          className={itemCls}
+        >
+          <FolderOpen className="w-3.5 h-3.5 text-[#92A0FF]" />
+          Open folder
+        </button>
+      )}
+      {menu.folderPath && showTextItems && (
+        <div className="my-1 border-t border-white/10" />
+      )}
       {menu.target && (
         <button
           type="button"
@@ -151,15 +236,17 @@ export const ContextMenu: React.FC = () => {
           Cut
         </button>
       )}
-      <button
-        type="button"
-        onClick={handleCopy}
-        disabled={!menu.hasSelection}
-        className={itemCls}
-      >
-        <Copy className="w-3.5 h-3.5 text-[#C9BEFF]" />
-        Copy
-      </button>
+      {showTextItems && (
+        <button
+          type="button"
+          onClick={handleCopy}
+          disabled={!menu.hasSelection}
+          className={itemCls}
+        >
+          <Copy className="w-3.5 h-3.5 text-[#C9BEFF]" />
+          Copy
+        </button>
+      )}
       {menu.target && (
         <>
           <button
