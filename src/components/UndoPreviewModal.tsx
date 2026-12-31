@@ -48,8 +48,8 @@ export const UndoPreviewModal: React.FC<UndoPreviewModalProps> = ({
   const totalSelected = selectedMoves.size + selectedDirs.size;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-xl rounded-2xl p-5 shadow-2xl fin-glass-dark text-slate-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm fin-backdrop-in">
+      <div className="w-full max-w-xl rounded-2xl p-5 shadow-2xl fin-glass-dark text-slate-100 fin-modal-in">
         <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-500/15">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">

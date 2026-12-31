@@ -8,6 +8,7 @@ import {
   PanelLeftOpen,
   ArrowUpCircle,
   ExternalLink,
+  Folders,
 } from "lucide-react";
 import { UpdateInfo } from "../types";
 
@@ -18,6 +19,8 @@ interface SidebarProps {
   hasUndo: boolean;
   onUndo: () => void;
   undoBusy: boolean;
+  canOpenBothFolders: boolean;
+  onOpenBothFolders: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   updateInfo: UpdateInfo | null;
@@ -31,6 +34,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   hasUndo,
   onUndo,
   undoBusy,
+  canOpenBothFolders,
+  onOpenBothFolders,
   collapsed,
   onToggleCollapse,
   updateInfo,
@@ -179,6 +184,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenBothFolders}
+          disabled={!canOpenBothFolders}
+          title={
+            canOpenBothFolders
+              ? "Open both Movies & TV Shows folders"
+              : "Set your Movies & TV Shows folders in Settings first"
+          }
+          className={`w-full h-[44px] flex items-center pl-[14px] pr-[10px] rounded-xl border border-transparent text-sm font-medium transition-colors ${
+            !canOpenBothFolders
+              ? "text-slate-600 cursor-not-allowed"
+              : "text-[#D3C9FF] hover:text-white hover:bg-white/6"
+          }`}
+        >
+          <Folders className="w-[20px] h-[20px] shrink-0" />
+          <span className={`${labelTransition} ${labelState}`}>Open both folders</span>
+        </button>
 
         <button
           type="button"

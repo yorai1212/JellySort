@@ -27,6 +27,7 @@ import {
   Info,
   ChevronDown,
   ZoomIn,
+  Trash2,
 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { LanguageDropdown } from "./components/LanguageDropdown";
@@ -47,6 +48,7 @@ import {
   RenameOperation,
   ShowDetails,
   ShowSearchResult,
+  TvdbSeasonInfo,
   UndoLog,
   UpdateInfo,
   dirname,
@@ -106,9 +108,50 @@ interface ToastItem {
   fading: boolean;
 }
 
+const MOVIE_EXTRAS_FOLDERS = [
+  "extras",
+  "trailers",
+  "behind the scenes",
+  "deleted scenes",
+  "featurettes",
+  "interviews",
+  "scenes",
+  "shorts",
+] as const;
+
+function cleanFolderNameForSearch(raw: string): string {
+  let s = raw
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[._]+/g, " ");
+  s = s.replace(
+    /\b(2160p|1080p|720p|480p|4k|uhd|hdr10\+?|hdr|dv|dolby|atmos|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|hdtv|dvdrip|remux|x264|x265|h\.?264|h\.?265|hevc|av1|10bit|aac|dts|ac3|ddp?5\.?1|complete|series|season\s*\d+)\b.*$/i,
+    " "
+  );
+  s = s.replace(/\b(19|20)\d{2}\b.*$/, " ");
+  s = s.replace(/[-–—]+$/, " ").replace(/\s+/g, " ").trim();
+  return s || raw.trim();
+}
+
 function basename(fullPath: string): string {
   const idx = Math.max(fullPath.lastIndexOf("\\"), fullPath.lastIndexOf("/"));
   return idx >= 0 ? fullPath.slice(idx + 1) : fullPath;
+}
+
+function formatSeasonFirstAirDate(season: TvdbSeasonInfo | null | undefined): string | null {
+  if (!season || !season.episodes || season.episodes.length === 0) return null;
+  const ep1 = season.episodes.find((e) => e.number === 1 && e.aired && e.aired.trim());
+  const firstWithDate = ep1 ?? season.episodes.find((e) => Boolean(e.aired && e.aired.trim()));
+  const raw = firstWithDate?.aired?.trim();
+  if (!raw) return null;
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return raw;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(dt);
 }
 
 /** Highlights the subtitle language code (e.g. `.he.` or `.en.`) in a distinct color, NOT bold. */
@@ -158,6 +201,9 @@ export function App() {
   const [movieSubs, setMovieSubs] = useState<LocalMediaFile[]>([]);
   const [selectedMovieSrt, setSelectedMovieSrt] = useState<string | null>(null);
   const [excludedMoviePaths, setExcludedMoviePaths] = useState<Set<string>>(new Set());
+  const [existingMovieExtras, setExistingMovieExtras] = useState<string[]>([]);
+  const [checkedMovieExtras, setCheckedMovieExtras] = useState<Set<string>>(new Set());
+  const [identifyingMovieFolder, setIdentifyingMovieFolder] = useState<LocalLibraryItem | null>(null);
 
   // --- TV Shows state ---
   const [showQuery, setShowQuery] = useState("");
@@ -174,6 +220,8 @@ export function App() {
   const [showSubs, setShowSubs] = useState<LocalMediaFile[]>([]);
   const [chosenEpisodeSrt, setChosenEpisodeSrt] = useState<Record<number, string>>({});
   const [excludedShowPaths, setExcludedShowPaths] = useState<Set<string>>(new Set());
+  const [identifyingShowFolder, setIdentifyingShowFolder] = useState<LocalLibraryItem | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState(false);
   // Episode offset (Start at E [1]) & 2-part multi-episode toggles
   const [videoStartEp, setVideoStartEp] = useState<number>(1);
   const [subStartEp, setSubStartEp] = useState<number>(1);
@@ -246,12 +294,92 @@ export function App() {
     }
   };
 
+  const handleOpenBothLibraryFolders = async () => {
+    const mRoot = config.movies_root.trim();
+    const sRoot = config.shows_root.trim();
+    if (!mRoot && !sRoot) {
+      showToast("err", "Set your Movies and TV Shows folders in Settings first.");
+      setShowSettings(true);
+      return;
+    }
+    const targets: string[] = [];
+    if (mRoot) targets.push(mRoot);
+    if (sRoot && sRoot.toLowerCase() !== mRoot.toLowerCase()) targets.push(sRoot);
+    for (const p of targets) {
+      try {
+        await invoke("cmd_open_in_explorer", { path: p });
+      } catch (e) {
+        showToast("err", String(e));
+      }
+    }
+    if (!mRoot || !sRoot) {
+      showToast(
+        "ok",
+        `Opened ${mRoot ? "Movies" : "TV Shows"} folder. Set your ${mRoot ? "TV Shows" : "Movies"} folder in Settings to open both.`,
+        8
+      );
+    }
+  };
+
+  const handleRevealFileInFolder = async (path: string) => {
+    if (!path) return;
+    try {
+      await invoke("cmd_reveal_in_folder", { path });
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleRequestTrashMediaFile = (path: string, name: string) => {
+    if (!path) return;
+    setPendingTrashFile({ path, name });
+  };
+
+  const handleConfirmTrashMediaFile = async () => {
+    if (!pendingTrashFile || trashingFile) return;
+    const { path, name } = pendingTrashFile;
+    setTrashingFile(true);
+    try {
+      await invoke("cmd_trash_file", { path });
+      setPendingTrashFile(null);
+      // Clean up any local selection referencing the deleted file
+      if (selectedMovieSrt === path) setSelectedMovieSrt(null);
+      setTwoPartPaths((prev) => {
+        if (!prev.has(path)) return prev;
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
+      const currentExcluded =
+        mode === "movies" ? new Set(excludedMoviePaths) : new Set(excludedShowPaths);
+      currentExcluded.delete(path);
+
+      if (mode === "movies" && selectedMovie) {
+        await scanMovieFolderAndFiles(selectedMovie, config.movies_root, currentExcluded);
+      } else if (mode === "shows" && selectedShow) {
+        await scanActiveSeasonFiles(folderScan, activeSeason, currentExcluded);
+      }
+      refreshLibraryLists(config);
+      showToast("ok", `Moved "${name}" to Trash.`, 10, [
+        `Sent to Recycle Bin / Trash (not permanently deleted):`,
+        path,
+      ]);
+    } catch (e) {
+      setPendingTrashFile(null);
+      showToast("err", String(e), 15, [String(e)]);
+    } finally {
+      setTrashingFile(false);
+    }
+  };
+
   // Conflict check, execution, modals, toast
   const [conflicts, setConflicts] = useState<Set<string>>(new Set());
   const [executing, setExecuting] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [scanningFiles, setScanningFiles] = useState(false);
   const [showSpecialsModal, setShowSpecialsModal] = useState(false);
+  const [pendingTrashFile, setPendingTrashFile] = useState<{ path: string; name: string } | null>(null);
+  const [trashingFile, setTrashingFile] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdCounter = useRef(0);
   // Session-only per-episode unblur state (never persisted to disk!)
@@ -798,11 +926,16 @@ export function App() {
       setMovieFolderExists(exists);
       setMovieFolderPath(path);
       if (exists) {
-        const files = await invoke<LocalMediaFile[]>("cmd_list_media_files", { paths: [path] });
+        const [files, extras] = await Promise.all([
+          invoke<LocalMediaFile[]>("cmd_list_media_files", { paths: [path] }),
+          invoke<string[]>("cmd_scan_movie_extras", { movieFolderPath: path }),
+        ]);
         const vids = files.filter((f) => f.kind === "video");
         const subs = files.filter((f) => f.kind === "subtitle");
         setMovieVideos(vids);
         setMovieSubs(subs);
+        setExistingMovieExtras(extras);
+        setCheckedMovieExtras(new Set(extras));
         setSelectedMovieSrt(subs.length === 1 ? subs[0].path : null);
         if (preserveExcluded) {
           const valid = new Set(files.map((f) => f.path));
@@ -813,6 +946,8 @@ export function App() {
       } else {
         setMovieVideos([]);
         setMovieSubs([]);
+        setExistingMovieExtras([]);
+        setCheckedMovieExtras(new Set());
         setSelectedMovieSrt(null);
         setExcludedMoviePaths(new Set());
       }
@@ -982,12 +1117,16 @@ export function App() {
       return;
     }
     const folderName = formatMovieFolder(selectedMovie.title, selectedMovie.year, selectedMovie.id);
-    const fullPath = joinPath(config.movies_root, folderName);
+    const basePath =
+      movieFolderExists && movieFolderPath ? movieFolderPath : joinPath(config.movies_root, folderName);
+    const dirsToCreate: string[] = [basePath];
+    checkedMovieExtras.forEach((extra) => dirsToCreate.push(joinPath(basePath, extra)));
+
     setCreatingFolder(true);
     try {
       const res = await invoke<ExecuteRenameResult>("cmd_execute_renames", {
         operations: [],
-        createDirs: [fullPath],
+        createDirs: dirsToCreate,
       });
       setHasUndo(await invoke<boolean>("cmd_has_undo"));
       if (res.errors.length > 0) {
@@ -996,14 +1135,10 @@ export function App() {
         showToast(
           "ok",
           res.created_dirs_count > 0
-            ? `Created folder: ${folderName}`
-            : `Folder already exists: ${folderName}`,
+            ? `Created ${res.created_dirs_count} folder(s) for ${selectedMovie.title}.`
+            : `All selected folders already exist for ${selectedMovie.title}.`,
           20,
-          [
-            res.created_dirs_count > 0
-              ? `Created: ${fullPath}`
-              : `Already present: ${fullPath}`,
-          ]
+          dirsToCreate.map((d) => `Folder: ${d}`)
         );
         await scanMovieFolderAndFiles(selectedMovie, config.movies_root);
         await refreshLibraryLists(config);
@@ -1012,6 +1147,106 @@ export function App() {
       showToast("err", String(e));
     } finally {
       setCreatingFolder(false);
+    }
+  };
+
+  const toggleMovieExtra = (extra: string) => {
+    setCheckedMovieExtras((prev) => {
+      const next = new Set(prev);
+      if (next.has(extra)) next.delete(extra);
+      else next.add(extra);
+      return next;
+    });
+  };
+
+  const handleStartIdentifyMovie = (item: LocalLibraryItem) => {
+    if (!config.tmdb_api_key.trim()) {
+      showToast("err", "Add your TMDb API key in Settings first to identify this movie.");
+      setShowSettings(true);
+      return;
+    }
+    const cleaned = cleanFolderNameForSearch(item.folder_name);
+    setIdentifyingMovieFolder(item);
+    setSelectedMovie(null);
+    setMovieQuery(cleaned);
+    if (cleaned.length < 2) {
+      runMovieSearch(cleaned, true);
+    }
+  };
+
+  const handleStartIdentifyShow = (item: LocalLibraryItem) => {
+    if (!config.tvdb_api_key.trim()) {
+      showToast("err", "Add your TVDb API key in Settings first to identify this TV show.");
+      setShowSettings(true);
+      return;
+    }
+    const cleaned = cleanFolderNameForSearch(item.folder_name);
+    setIdentifyingShowFolder(item);
+    setSelectedShow(null);
+    setShowQuery(cleaned);
+    if (cleaned.length < 2) {
+      runShowSearch(cleaned, true);
+    }
+  };
+
+  const handleRenameIdentifiedMovieFolder = async () => {
+    if (!identifyingMovieFolder || !selectedMovie) return;
+    const newFolderName = formatMovieFolder(selectedMovie.title, selectedMovie.year, selectedMovie.id);
+    const oldFolderName = identifyingMovieFolder.folder_name;
+    setRenamingFolder(true);
+    try {
+      const newPath = await invoke<string>("cmd_rename_folder", {
+        sourcePath: identifyingMovieFolder.folder_path,
+        newFolderName,
+      });
+      setHasUndo(await invoke<boolean>("cmd_has_undo"));
+      setIdentifyingMovieFolder(null);
+      await scanMovieFolderAndFiles(selectedMovie, config.movies_root);
+      await refreshLibraryLists(config);
+      showToast("ok", `Renamed folder to "${newFolderName}".`, 12, [
+        `${oldFolderName}  →  ${newFolderName}`,
+        newPath,
+      ]);
+    } catch (e) {
+      showToast("err", String(e), 15, [String(e)]);
+    } finally {
+      setRenamingFolder(false);
+    }
+  };
+
+  const handleRenameIdentifiedShowFolder = async () => {
+    if (!identifyingShowFolder || !selectedShow) return;
+    const newFolderName = formatShowFolder(selectedShow.name, selectedShow.year, selectedShow.id);
+    const oldFolderName = identifyingShowFolder.folder_name;
+    setRenamingFolder(true);
+    try {
+      const newPath = await invoke<string>("cmd_rename_folder", {
+        sourcePath: identifyingShowFolder.folder_path,
+        newFolderName,
+      });
+      setHasUndo(await invoke<boolean>("cmd_has_undo"));
+      setIdentifyingShowFolder(null);
+      const scan = await invoke<ExistingFoldersScan>("cmd_scan_show_folders", {
+        showsRoot: config.shows_root,
+        folderName: newFolderName,
+        tvdbId: selectedShow.id,
+      });
+      setFolderScan(scan);
+      setCheckedSeasons(new Set<number>(scan.existing_seasons));
+      setIncludeSpecials(scan.specials_exists);
+      const firstExisting = scan.existing_seasons[0];
+      const targetSeason = firstExisting ?? activeSeason;
+      setActiveSeason(targetSeason);
+      await scanActiveSeasonFiles(scan, targetSeason);
+      await refreshLibraryLists(config);
+      showToast("ok", `Renamed folder to "${newFolderName}".`, 12, [
+        `${oldFolderName}  →  ${newFolderName}`,
+        newPath,
+      ]);
+    } catch (e) {
+      showToast("err", String(e), 15, [String(e)]);
+    } finally {
+      setRenamingFolder(false);
     }
   };
 
@@ -1541,12 +1776,15 @@ export function App() {
 
   const handleBackToMainMovie = () => {
     setSelectedMovie(null);
+    setIdentifyingMovieFolder(null);
     setMovieQuery("");
     setMovieResults([]);
     setMovieFolderExists(false);
     setMovieFolderPath("");
     setMovieVideos([]);
     setMovieSubs([]);
+    setExistingMovieExtras([]);
+    setCheckedMovieExtras(new Set());
     setSelectedMovieSrt(null);
     setExcludedMoviePaths(new Set());
     setMovieSearchError(null);
@@ -1554,6 +1792,7 @@ export function App() {
 
   const handleBackToMainShow = () => {
     setSelectedShow(null);
+    setIdentifyingShowFolder(null);
     setShowQuery("");
     setShowResults([]);
     setFolderScan(null);
@@ -1636,14 +1875,21 @@ export function App() {
   // Shared one-step-back navigation (used by Esc, Mouse Back button, BrowserBack, and Alt+Left)
   const goBackOneStep = () => {
     if (enlargedPoster) setEnlargedPoster(null);
+    else if (pendingTrashFile && !trashingFile) setPendingTrashFile(null);
     else if (showWelcome) handleCloseWelcome();
     else if (posterPicker) setPosterPicker(null);
     else if (undoPreview) setUndoPreview(null);
     else if (showSpecialsModal) setShowSpecialsModal(false);
     else if (showSettings) setShowSettings(false);
-    else if (mode === "movies" && (selectedMovie || movieResults.length > 0 || movieQuery.trim() !== "")) {
+    else if (
+      mode === "movies" &&
+      (selectedMovie || movieResults.length > 0 || movieQuery.trim() !== "" || identifyingMovieFolder)
+    ) {
       handleBackToMainMovie();
-    } else if (mode === "shows" && (selectedShow || showResults.length > 0 || showQuery.trim() !== "")) {
+    } else if (
+      mode === "shows" &&
+      (selectedShow || showResults.length > 0 || showQuery.trim() !== "" || identifyingShowFolder)
+    ) {
       handleBackToMainShow();
     }
   };
@@ -1750,10 +1996,138 @@ export function App() {
     [libraryShows]
   );
 
-  const visibleMatchedMovies = expandMovies ? matchedLibraryMovies : matchedLibraryMovies.slice(0, 20);
-  const visibleUnmatchedMovies = expandUnmatchedMovies ? unmatchedLibraryMovies : unmatchedLibraryMovies.slice(0, 20);
-  const visibleMatchedShows = expandShows ? matchedLibraryShows : matchedLibraryShows.slice(0, 20);
-  const visibleUnmatchedShows = expandUnmatchedShows ? unmatchedLibraryShows : unmatchedLibraryShows.slice(0, 20);
+  const renderMatchedMovieCard = (m: LocalLibraryItem) => {
+    const cachedPoster = m.db_id ? posterCache[`movie-${m.db_id}`] : undefined;
+    return (
+      <button
+        key={m.folder_path}
+        type="button"
+        data-open-folder-path={m.folder_path}
+        onClick={() => handleOpenLocalMovie(m)}
+        className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
+      >
+        {cachedPoster ? (
+          <img
+            src={cachedPoster}
+            alt={m.title}
+            draggable={false}
+            className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
+          />
+        ) : (
+          <div className="w-11 h-16 rounded-lg shrink-0 bg-[#7276FF]/20 border border-[#92A0FF]/25 flex items-center justify-center">
+            <Film className="w-4 h-4 text-[#92A0FF]" />
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
+            {m.title}
+          </div>
+          <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-300/80">
+            <span>{m.year}</span>
+            <span className="font-mono text-[#FFE1FD]">#{m.db_id}</span>
+          </div>
+          <div className="text-[10px] text-slate-300/75 mt-1">
+            {m.video_count} {m.video_count === 1 ? "video" : "videos"} • {m.subtitle_count}{" "}
+            {m.subtitle_count === 1 ? "sub" : "subs"}
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  const renderUnmatchedMovieCard = (m: LocalLibraryItem) => (
+    <button
+      key={m.folder_path}
+      type="button"
+      data-open-folder-path={m.folder_path}
+      onClick={() => handleStartIdentifyMovie(m)}
+      className="group flex flex-col items-start text-left p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 hover:border-[#FFE1FD]/70 hover:bg-[#7276FF]/22 transition-all cursor-pointer"
+      title="Click to search TMDb and rename this folder to Jellyfin format (right-click to open folder)"
+    >
+      <div className="flex items-center justify-between w-full mb-1">
+        <AlertTriangle className="w-4 h-4 text-[#FFE1FD]/85" />
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-slate-300">
+          {m.video_count}v • {m.subtitle_count}s
+        </span>
+      </div>
+      <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
+        {m.folder_name}
+      </div>
+      <div className="text-[10px] mt-1 text-[#FFE1FD]/75 group-hover:text-white transition-colors">
+        No year / TMDb ID • Click to identify
+      </div>
+    </button>
+  );
+
+  const renderMatchedShowCard = (s: LocalLibraryItem) => {
+    const cachedPoster = s.db_id ? posterCache[`show-${s.db_id}`] : undefined;
+    return (
+      <button
+        key={s.folder_path}
+        type="button"
+        data-open-folder-path={s.folder_path}
+        onClick={() => handleOpenLocalShow(s)}
+        className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
+      >
+        {cachedPoster ? (
+          <img
+            src={cachedPoster}
+            alt={s.title}
+            draggable={false}
+            className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
+          />
+        ) : (
+          <div className="w-11 h-16 rounded-lg shrink-0 bg-[#7276FF]/20 border border-[#92A0FF]/25 flex items-center justify-center">
+            <Tv className="w-4 h-4 text-[#92A0FF]" />
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
+            {s.title}
+          </div>
+          <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-300/80">
+            <span>{s.year}</span>
+            <span className="font-mono text-[#FFE1FD]">#{s.db_id}</span>
+          </div>
+          <div className="text-[10px] text-slate-300/80 mt-1.5 leading-snug">
+            <span className="text-[#D3C9FF]">
+              {s.season_count} {s.season_count === 1 ? "folder" : "folders"}:
+            </span>{" "}
+            {s.video_count} {s.video_count === 1 ? "video" : "videos"} • {s.subtitle_count}{" "}
+            {s.subtitle_count === 1 ? "sub" : "subs"}
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  const renderUnmatchedShowCard = (s: LocalLibraryItem) => (
+    <button
+      key={s.folder_path}
+      type="button"
+      data-open-folder-path={s.folder_path}
+      onClick={() => handleStartIdentifyShow(s)}
+      className="group flex flex-col items-start text-left p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 hover:border-[#FFE1FD]/70 hover:bg-[#7276FF]/22 transition-all cursor-pointer"
+      title="Click to search TVDb and rename this folder to Jellyfin format (right-click to open folder)"
+    >
+      <div className="flex items-center justify-between w-full mb-1">
+        <AlertTriangle className="w-4 h-4 text-[#FFE1FD]/85" />
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-slate-300">
+          {s.season_count} {s.season_count === 1 ? "folder" : "folders"}
+        </span>
+      </div>
+      <div className="text-[10px] text-slate-300/75 mb-1">
+        {s.video_count} {s.video_count === 1 ? "video" : "videos"} • {s.subtitle_count}{" "}
+        {s.subtitle_count === 1 ? "sub" : "subs"}
+      </div>
+      <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
+        {s.folder_name}
+      </div>
+      <div className="text-[10px] mt-1 text-[#FFE1FD]/75 group-hover:text-white transition-colors">
+        No year / TVDb ID • Click to identify
+      </div>
+    </button>
+  );
 
   const glassCard = isDark ? "fin-glass-dark" : "fin-glass-light";
   const conflictCount = previewRows.filter((r) => !r.excluded && r.hasConflict).length;
@@ -1794,6 +2168,8 @@ export function App() {
         hasUndo={hasUndo}
         onUndo={handleOpenUndoPreview}
         undoBusy={undoBusy}
+        canOpenBothFolders={Boolean(config.movies_root.trim() || config.shows_root.trim())}
+        onOpenBothFolders={handleOpenBothLibraryFolders}
         collapsed={config.sidebar_collapsed ?? true}
         onToggleCollapse={() =>
           persistConfig({
@@ -1836,7 +2212,7 @@ export function App() {
         </header>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto fin-scroll px-6 pb-4 space-y-3.5 min-h-0">
+        <div className="flex-1 overflow-y-auto fin-scroll fin-scroll-stable px-6 pb-4 space-y-3.5 min-h-0">
           {/* API missing hint */}
           {((mode === "movies" && !config.tmdb_api_key.trim()) ||
             (mode === "shows" && !config.tvdb_api_key.trim())) && (
@@ -1867,6 +2243,51 @@ export function App() {
           {searchError && (
             <div className="rounded-xl px-4 py-2.5 text-xs bg-rose-500/12 border border-rose-400/30 text-rose-300">
               {searchError}
+            </div>
+          )}
+
+          {/* Active "Identify local folder" banner while picking a match from search */}
+          {mode === "movies" && identifyingMovieFolder && !selectedMovie && (
+            <div className="rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs border bg-[#6367FF]/18 border-[#92A0FF]/45 text-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Search className="w-4 h-4 shrink-0 text-[#FFE1FD]" />
+                <span className="truncate">
+                  Identifying local folder:{" "}
+                  <strong className="font-mono text-[#FFE1FD]">
+                    {identifyingMovieFolder.folder_name}
+                  </strong>{" "}
+                  — pick the matching movie below to rename it to Jellyfin format.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleBackToMainMovie}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/18 text-white font-medium transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {mode === "shows" && identifyingShowFolder && !selectedShow && (
+            <div className="rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs border bg-[#6367FF]/18 border-[#92A0FF]/45 text-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Search className="w-4 h-4 shrink-0 text-[#FFE1FD]" />
+                <span className="truncate">
+                  Identifying local folder:{" "}
+                  <strong className="font-mono text-[#FFE1FD]">
+                    {identifyingShowFolder.folder_name}
+                  </strong>{" "}
+                  — pick the matching TV show below to rename it to Jellyfin format.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleBackToMainShow}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/18 text-white font-medium transition-colors"
+              >
+                Cancel
+              </button>
             </div>
           )}
 
@@ -1904,13 +2325,17 @@ export function App() {
                       className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium bg-white/6 border border-white/15 text-slate-200 hover:bg-white/12 transition-colors"
                     >
                       <span
-                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors duration-200 flex items-center ${
                           config.mouse_back_enabled
-                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
-                            : "bg-white/20 justify-start"
+                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF]"
+                            : "bg-white/20"
                         }`}
                       >
-                        <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                        <span
+                          className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            config.mouse_back_enabled ? "translate-x-3" : "translate-x-0"
+                          }`}
+                        />
                       </span>
                       <span>Mouse back</span>
                     </button>
@@ -1934,6 +2359,15 @@ export function App() {
                     />
                     {config.movies_root.trim() && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => openInExplorer(config.movies_root)}
+                          title="Open your Movies library folder"
+                          className="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-white/6 text-slate-200 border border-white/15 hover:bg-white/12 hover:text-white transition-colors"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          Open Movies folder
+                        </button>
                         <button
                           type="button"
                           onClick={() => syncPosters(config, libraryMovies, libraryShows, posterCache, true, "movies")}
@@ -1966,45 +2400,24 @@ export function App() {
                       : "Set your Movies folder in Settings to see all movies on your PC here."}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                    {visibleMatchedMovies.map((m) => {
-                      const cachedPoster = m.db_id ? posterCache[`movie-${m.db_id}`] : undefined;
-                      return (
-                        <button
-                          key={m.folder_path}
-                          type="button"
-                          data-open-folder-path={m.folder_path}
-                          onClick={() => handleOpenLocalMovie(m)}
-                          className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
-                        >
-                          {cachedPoster ? (
-                            <img
-                              src={cachedPoster}
-                              alt={m.title}
-                              draggable={false}
-                              className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
-                            />
-                          ) : (
-                            <div className="w-11 h-16 rounded-lg shrink-0 bg-[#7276FF]/20 border border-[#92A0FF]/25 flex items-center justify-center">
-                              <Film className="w-4 h-4 text-[#92A0FF]" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
-                              {m.title}
-                            </div>
-                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-300/80">
-                              <span>{m.year}</span>
-                              <span className="font-mono text-[#FFE1FD]">#{m.db_id}</span>
-                            </div>
-                            <div className="text-[10px] text-slate-300/75 mt-1">
-                              {m.video_count} {m.video_count === 1 ? "video" : "videos"} • {m.subtitle_count} {m.subtitle_count === 1 ? "sub" : "subs"}
-                            </div>
+                  <>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                      {matchedLibraryMovies.slice(0, 20).map(renderMatchedMovieCard)}
+                    </div>
+                    {matchedLibraryMovies.length > 20 && (
+                      <div
+                        className={`grid transition-[grid-template-rows] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          expandMovies ? "grid-rows-[1fr]" : "grid-rows-[0fr] pointer-events-none"
+                        }`}
+                      >
+                        <div className="overflow-hidden min-h-0">
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-2.5">
+                            {matchedLibraryMovies.slice(20).map(renderMatchedMovieCard)}
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
                 <ScrollExpandBar
                   expanded={expandMovies}
@@ -2034,28 +2447,21 @@ export function App() {
                     </div>
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                    {visibleUnmatchedMovies.map((m) => (
-                      <div
-                        key={m.folder_path}
-                        data-open-folder-path={m.folder_path}
-                        className="flex flex-col items-start p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 opacity-85"
-                        title="Missing release year or TMDb ID — not auto-searched"
-                      >
-                        <div className="flex items-center justify-between w-full mb-1">
-                          <AlertTriangle className="w-4 h-4 text-[#FFE1FD]/85" />
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-slate-300">
-                            {m.video_count}v • {m.subtitle_count}s
-                          </span>
-                        </div>
-                        <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
-                          {m.folder_name}
-                        </div>
-                        <div className="text-[10px] mt-1 text-[#FFE1FD]/75">
-                          No year / TMDb ID
+                    {unmatchedLibraryMovies.slice(0, 20).map(renderUnmatchedMovieCard)}
+                  </div>
+                  {unmatchedLibraryMovies.length > 20 && (
+                    <div
+                      className={`grid transition-[grid-template-rows] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        expandUnmatchedMovies ? "grid-rows-[1fr]" : "grid-rows-[0fr] pointer-events-none"
+                      }`}
+                    >
+                      <div className="overflow-hidden min-h-0">
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-2.5">
+                          {unmatchedLibraryMovies.slice(20).map(renderUnmatchedMovieCard)}
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
                   <ScrollExpandBar
                     expanded={expandUnmatchedMovies}
                     disabled={unmatchedLibraryMovies.length <= 20}
@@ -2103,13 +2509,17 @@ export function App() {
                       className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium bg-white/6 border border-white/15 text-slate-200 hover:bg-white/12 transition-colors"
                     >
                       <span
-                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors duration-200 flex items-center ${
                           config.mouse_back_enabled
-                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
-                            : "bg-white/20 justify-start"
+                            ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF]"
+                            : "bg-white/20"
                         }`}
                       >
-                        <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                        <span
+                          className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            config.mouse_back_enabled ? "translate-x-3" : "translate-x-0"
+                          }`}
+                        />
                       </span>
                       <span>Mouse back</span>
                     </button>
@@ -2133,6 +2543,15 @@ export function App() {
                     />
                     {config.shows_root.trim() && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => openInExplorer(config.shows_root)}
+                          title="Open your TV Shows library folder"
+                          className="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-white/6 text-slate-200 border border-white/15 hover:bg-white/12 hover:text-white transition-colors"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          Open TV Shows folder
+                        </button>
                         <button
                           type="button"
                           onClick={() => syncPosters(config, libraryMovies, libraryShows, posterCache, true, "shows")}
@@ -2165,48 +2584,24 @@ export function App() {
                       : "Set your TV Shows folder in Settings to see all shows on your PC here."}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                    {visibleMatchedShows.map((s) => {
-                      const cachedPoster = s.db_id ? posterCache[`show-${s.db_id}`] : undefined;
-                      return (
-                        <button
-                          key={s.folder_path}
-                          type="button"
-                          data-open-folder-path={s.folder_path}
-                          onClick={() => handleOpenLocalShow(s)}
-                          className="flex items-start gap-2.5 p-2.5 rounded-xl text-left border bg-white/5 border-[#D3C9FF]/22 hover:border-[#FFE1FD]/65 hover:bg-[#7276FF]/24 transition-all"
-                        >
-                          {cachedPoster ? (
-                            <img
-                              src={cachedPoster}
-                              alt={s.title}
-                              draggable={false}
-                              className="w-11 h-16 object-cover rounded-lg shrink-0 shadow-md bg-slate-800"
-                            />
-                          ) : (
-                            <div className="w-11 h-16 rounded-lg shrink-0 bg-[#7276FF]/20 border border-[#92A0FF]/25 flex items-center justify-center">
-                              <Tv className="w-4 h-4 text-[#92A0FF]" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
-                              {s.title}
-                            </div>
-                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-300/80">
-                              <span>{s.year}</span>
-                              <span className="font-mono text-[#FFE1FD]">#{s.db_id}</span>
-                            </div>
-                            <div className="text-[10px] text-slate-300/80 mt-1.5 leading-snug">
-                              <span className="text-[#D3C9FF]">
-                                {s.season_count} {s.season_count === 1 ? "folder" : "folders"}:
-                              </span>{" "}
-                              {s.video_count} {s.video_count === 1 ? "video" : "videos"} • {s.subtitle_count} {s.subtitle_count === 1 ? "sub" : "subs"}
-                            </div>
+                  <>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                      {matchedLibraryShows.slice(0, 20).map(renderMatchedShowCard)}
+                    </div>
+                    {matchedLibraryShows.length > 20 && (
+                      <div
+                        className={`grid transition-[grid-template-rows] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          expandShows ? "grid-rows-[1fr]" : "grid-rows-[0fr] pointer-events-none"
+                        }`}
+                      >
+                        <div className="overflow-hidden min-h-0">
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-2.5">
+                            {matchedLibraryShows.slice(20).map(renderMatchedShowCard)}
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
                 <ScrollExpandBar
                   expanded={expandShows}
@@ -2236,31 +2631,21 @@ export function App() {
                     </div>
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                    {visibleUnmatchedShows.map((s) => (
-                      <div
-                        key={s.folder_path}
-                        data-open-folder-path={s.folder_path}
-                        className="flex flex-col items-start p-3 rounded-xl border bg-white/4 border-[#FFE1FD]/22 opacity-85"
-                        title="Missing release year or TVDb ID — not auto-searched"
-                      >
-                        <div className="flex items-center justify-between w-full mb-1">
-                          <AlertTriangle className="w-4 h-4 text-[#FFE1FD]/85" />
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-slate-300">
-                            {s.season_count} {s.season_count === 1 ? "folder" : "folders"}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-300/75 mb-1">
-                          {s.video_count} {s.video_count === 1 ? "video" : "videos"} • {s.subtitle_count} {s.subtitle_count === 1 ? "sub" : "subs"}
-                        </div>
-                        <div className="text-sm font-medium leading-snug line-clamp-2 w-full">
-                          {s.folder_name}
-                        </div>
-                        <div className="text-[10px] mt-1 text-[#FFE1FD]/75">
-                          No year / TVDb ID
+                    {unmatchedLibraryShows.slice(0, 20).map(renderUnmatchedShowCard)}
+                  </div>
+                  {unmatchedLibraryShows.length > 20 && (
+                    <div
+                      className={`grid transition-[grid-template-rows] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        expandUnmatchedShows ? "grid-rows-[1fr]" : "grid-rows-[0fr] pointer-events-none"
+                      }`}
+                    >
+                      <div className="overflow-hidden min-h-0">
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-2.5">
+                          {unmatchedLibraryShows.slice(20).map(renderUnmatchedShowCard)}
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
                   <ScrollExpandBar
                     expanded={expandUnmatchedShows}
                     disabled={unmatchedLibraryShows.length <= 20}
@@ -2372,7 +2757,8 @@ export function App() {
 
           {/* Selected Movie Card with BIGGER poster + Create Folder + Rescan */}
           {mode === "movies" && selectedMovie && (
-            <div className={`${glassCard} rounded-2xl p-4 flex items-center gap-5`}>
+            <>
+              <div className={`${glassCard} rounded-2xl p-4 flex items-center gap-5`}>
               {selectedMovie.poster_url ? (
                 <button
                   type="button"
@@ -2531,6 +2917,121 @@ export function App() {
                 </button>
               </div>
             </div>
+
+              {/* In-place rename banner when identifying an unmatched local movie folder */}
+              {identifyingMovieFolder && (
+                <div className="rounded-2xl px-4 py-3 flex items-center justify-between gap-4 flex-wrap border bg-gradient-to-r from-[#6367FF]/22 to-[#8494FF]/16 border-[#FFE1FD]/45">
+                  <div className="flex items-center gap-2 text-xs min-w-0 flex-wrap">
+                    <span className="font-semibold text-[#FFE1FD]">Rename existing folder:</span>
+                    <span className="font-mono px-2 py-0.5 rounded bg-black/25 text-slate-200">
+                      {identifyingMovieFolder.folder_name}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-[#D3C9FF] shrink-0" />
+                    <span className="font-mono px-2 py-0.5 rounded bg-[#6367FF]/30 text-white border border-white/25">
+                      {formatMovieFolder(selectedMovie.title, selectedMovie.year, selectedMovie.id)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIdentifyingMovieFolder(null)}
+                      disabled={renamingFolder}
+                      className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white/8 hover:bg-white/15 text-slate-200 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRenameIdentifiedMovieFolder}
+                      disabled={renamingFolder}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 shadow-md shadow-[#6367FF]/30 transition-all disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      {renamingFolder ? "Renaming..." : "Rename Folder"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Jellyfin Movie Extras Subfolders Bar */}
+              {(() => {
+                const pendingExtrasCount = Array.from(checkedMovieExtras).filter(
+                  (ex) => !existingMovieExtras.includes(ex)
+                ).length;
+                return (
+                  <div className={`${glassCard} rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap`}>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className="text-xs font-semibold mr-0.5 text-slate-300"
+                        title="Optional Jellyfin bonus folders created inside this movie folder (right-click an existing extra to open it)"
+                      >
+                        Extras:
+                      </span>
+                      {MOVIE_EXTRAS_FOLDERS.map((extra) => {
+                        const checked = checkedMovieExtras.has(extra);
+                        const exists = existingMovieExtras.includes(extra);
+                        const extraPath =
+                          exists && movieFolderPath ? joinPath(movieFolderPath, extra) : undefined;
+                        return (
+                          <button
+                            key={extra}
+                            type="button"
+                            data-open-folder-path={extraPath}
+                            onClick={() => toggleMovieExtra(extra)}
+                            title={
+                              exists
+                                ? `Exists inside movie folder (right-click to open "${extra}")`
+                                : `Check to create "${extra}" folder inside this movie folder`
+                            }
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs select-none transition-all ${
+                              checked
+                                ? "bg-[#6367FF]/28 border-[#92A0FF]/75 text-white"
+                                : "bg-white/5 border-[#8494FF]/30 text-slate-200 hover:bg-white/10"
+                            }`}
+                          >
+                            <span
+                              className={`w-3.5 h-3.5 rounded flex items-center justify-center border transition-colors ${
+                                checked
+                                  ? "bg-[#6367FF] border-[#C9BEFF] text-white"
+                                  : "border-slate-500 bg-transparent"
+                              }`}
+                            >
+                              {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                            </span>
+                            <span className="font-medium">{extra}</span>
+                            {exists && (
+                              <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 ml-0.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                Exists
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCreateMovieFolder}
+                      disabled={creatingFolder || pendingExtrasCount === 0}
+                      title={
+                        pendingExtrasCount > 0
+                          ? `Create ${pendingExtrasCount} selected extra folder(s)`
+                          : "Check any extra folder(s) above to create them"
+                      }
+                      className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 disabled:opacity-40 transition-all"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      {creatingFolder
+                        ? "Creating..."
+                        : pendingExtrasCount > 0
+                        ? `Create Extras (${pendingExtrasCount})`
+                        : "Create Extras"}
+                    </button>
+                  </div>
+                );
+              })()}
+            </>
           )}
 
           {/* Selected TV Show Card with BIGGER poster + Create Folder(s) + Rescan */}
@@ -2806,10 +3307,45 @@ export function App() {
                 </div>
               </div>
 
+              {/* In-place rename banner when identifying an unmatched local TV show folder */}
+              {identifyingShowFolder && (
+                <div className="rounded-2xl px-4 py-3 flex items-center justify-between gap-4 flex-wrap border bg-gradient-to-r from-[#6367FF]/22 to-[#8494FF]/16 border-[#FFE1FD]/45">
+                  <div className="flex items-center gap-2 text-xs min-w-0 flex-wrap">
+                    <span className="font-semibold text-[#FFE1FD]">Rename existing folder:</span>
+                    <span className="font-mono px-2 py-0.5 rounded bg-black/25 text-slate-200">
+                      {identifyingShowFolder.folder_name}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-[#D3C9FF] shrink-0" />
+                    <span className="font-mono px-2 py-0.5 rounded bg-[#6367FF]/30 text-white border border-white/25">
+                      {formatShowFolder(selectedShow.name, selectedShow.year, selectedShow.id)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIdentifyingShowFolder(null)}
+                      disabled={renamingFolder}
+                      className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white/8 hover:bg-white/15 text-slate-200 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRenameIdentifiedShowFolder}
+                      disabled={renamingFolder}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#6367FF] to-[#8494FF] hover:brightness-110 shadow-md shadow-[#6367FF]/30 transition-all disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      {renamingFolder ? "Renaming..." : "Rename Folder"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Seasons Checkboxes + Select All/None + Always-visible Specials & Extras Section */}
-              <div className={`${glassCard} rounded-2xl px-4 py-3 flex items-center justify-between gap-4 flex-wrap`}>
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className={`text-xs font-semibold mr-1 ${isDark ? "text-slate-300" : "text-slate-600"}`}>
+              <div className={`${glassCard} rounded-2xl px-4 py-3 flex items-start justify-between gap-4 flex-wrap`}>
+                <div className="flex items-start gap-2.5 flex-wrap">
+                  <span className={`text-xs font-semibold mr-1 h-[34px] flex items-center ${isDark ? "text-slate-300" : "text-slate-600"}`}>
                     Folders:
                   </span>
                   <button
@@ -2826,7 +3362,7 @@ export function App() {
                         setIncludeSpecials(true);
                       }
                     }}
-                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium border bg-[#92A0FF]/16 border-[#92A0FF]/35 text-[#FFE1FD] hover:bg-[#92A0FF]/28 transition-colors"
+                    className="h-[34px] px-2.5 rounded-xl text-[11px] font-medium border bg-[#92A0FF]/16 border-[#92A0FF]/35 text-[#FFE1FD] hover:bg-[#92A0FF]/28 transition-colors flex items-center"
                   >
                     {regularSeasons.length > 0 &&
                     regularSeasons.every((s) => checkedSeasons.has(s.season_number)) &&
@@ -2838,44 +3374,53 @@ export function App() {
                     const checked = checkedSeasons.has(s.season_number);
                     const exists = folderScan?.existing_seasons.includes(s.season_number) ?? false;
                     const isActive = activeSeason === s.season_number;
+                    const firstAirDate = formatSeasonFirstAirDate(s);
                     return (
-                      <div
-                        key={s.season_number}
-                        onClick={() => handleSelectSeasonTab(s.season_number)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") handleSelectSeasonTab(s.season_number);
-                        }}
-                        title="Click to scan & view files in this season folder"
-                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition-all ${
-                          isActive
-                            ? "bg-[#6367FF]/32 border-white text-white shadow-sm"
-                            : "bg-white/5 border-[#8494FF]/40 text-slate-200 hover:bg-white/10"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSeasonCheck(s.season_number);
+                      <div key={s.season_number} className="flex flex-col items-center gap-1">
+                        <div
+                          onClick={() => handleSelectSeasonTab(s.season_number)}
+                          onDoubleClick={() => toggleSeasonCheck(s.season_number)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") handleSelectSeasonTab(s.season_number);
                           }}
-                          className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
-                            checked
-                              ? "bg-[#6367FF] border-[#8494FF] text-white"
-                              : "border-slate-500 bg-transparent"
+                          title="Click to view this season • Double-click to check/uncheck folder"
+                          className={`h-[34px] flex items-center gap-1.5 px-2.5 rounded-xl border text-xs cursor-pointer select-none transition-all ${
+                            isActive
+                              ? "bg-[#6367FF]/32 border-white text-white shadow-sm"
+                              : "bg-white/5 border-[#8494FF]/40 text-slate-200 hover:bg-white/10"
                           }`}
-                          title="Include folder when clicking Create Folder(s)"
                         >
-                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                        </button>
-                        <span className="font-medium select-none">
-                          Season {pad2(s.season_number)}
-                        </span>
-                        {exists && (
-                          <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 ml-0.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                            Exists
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSeasonCheck(s.season_number);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
+                              checked
+                                ? "bg-[#6367FF] border-[#8494FF] text-white"
+                                : "border-slate-500 bg-transparent"
+                            }`}
+                            title="Include folder when clicking Create Folder(s)"
+                          >
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </button>
+                          <span className="font-medium select-none">
+                            Season {pad2(s.season_number)}
+                          </span>
+                          {exists && (
+                            <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 ml-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              Exists
+                            </span>
+                          )}
+                        </div>
+                        {firstAirDate && (
+                          <span className="text-[10px] font-medium text-[#FFB8F5]/80 leading-none select-none">
+                            {firstAirDate}
                           </span>
                         )}
                       </div>
@@ -2885,60 +3430,74 @@ export function App() {
 
                 {/* Separate always-visible Specials & Extras section with View Specials button */}
                 <div
-                  className={`flex items-center gap-2.5 pl-4 border-l ${
+                  className={`flex items-start gap-2.5 pl-4 border-l ${
                     isDark ? "border-white/12" : "border-slate-900/10"
                   }`}
                 >
-                  <span className={`text-xs font-semibold ${isDark ? "text-indigo-300" : "text-indigo-700"}`}>
+                  <span className={`text-xs font-semibold h-[34px] flex items-center ${isDark ? "text-indigo-300" : "text-indigo-700"}`}>
                     Specials &amp; Extras
                   </span>
-                  <div
-                    onClick={() => handleSelectSeasonTab(0)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") handleSelectSeasonTab(0);
-                    }}
-                    title="Click to scan & view files in Specials"
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition-all ${
-                      activeSeason === 0
-                        ? "bg-[#6367FF]/34 border-white text-white shadow-sm"
-                        : "bg-white/5 border-[#8494FF]/40 text-slate-200 hover:bg-white/10"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setIncludeSpecials((v) => !v);
-                      }}
-                      className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
-                        includeSpecials
-                          ? "bg-[#6367FF] border-[#C9BEFF] text-white"
-                          : "border-slate-500 bg-transparent"
-                      }`}
-                    >
-                      {includeSpecials && <Check className="w-3 h-3 stroke-[3]" />}
-                    </button>
-                    <span className="font-medium select-none">Specials</span>
-                    {folderScan?.specials_exists ? (
-                      <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 ml-0.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        Exists
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1 text-[10px] font-medium text-rose-400 ml-0.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                        Doesn&apos;t exist
-                      </span>
-                    )}
-                  </div>
+                  {(() => {
+                    const specialsAirDate = formatSeasonFirstAirDate(specialsSeason);
+                    return (
+                      <div className="flex flex-col items-center gap-1">
+                        <div
+                          onClick={() => handleSelectSeasonTab(0)}
+                          onDoubleClick={() => setIncludeSpecials((v) => !v)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") handleSelectSeasonTab(0);
+                          }}
+                          title="Click to view Specials • Double-click to check/uncheck folder"
+                          className={`h-[34px] flex items-center gap-1.5 px-2.5 rounded-xl border text-xs cursor-pointer select-none transition-all ${
+                            activeSeason === 0
+                              ? "bg-[#6367FF]/34 border-white text-white shadow-sm"
+                              : "bg-white/5 border-[#8494FF]/40 text-slate-200 hover:bg-white/10"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIncludeSpecials((v) => !v);
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
+                              includeSpecials
+                                ? "bg-[#6367FF] border-[#C9BEFF] text-white"
+                                : "border-slate-500 bg-transparent"
+                            }`}
+                          >
+                            {includeSpecials && <Check className="w-3 h-3 stroke-[3]" />}
+                          </button>
+                          <span className="font-medium select-none">Specials</span>
+                          {folderScan?.specials_exists ? (
+                            <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 ml-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                              Exists
+                            </span>
+                          ) : (
+                            <span className="flex items-center gap-1 text-[10px] font-medium text-rose-400 ml-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                              Doesn&apos;t exist
+                            </span>
+                          )}
+                        </div>
+                        {specialsAirDate && (
+                          <span className="text-[10px] font-medium text-[#FFB8F5]/80 leading-none select-none">
+                            {specialsAirDate}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {specialsSeason && (
                     <button
                       type="button"
                       onClick={() => setShowSpecialsModal(true)}
-                      className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                      className={`h-[34px] flex items-center gap-1 px-2.5 rounded-xl border text-xs font-medium transition-colors ${
                         isDark
                           ? "bg-indigo-500/15 border-indigo-400/30 text-indigo-200 hover:bg-indigo-500/25"
                           : "bg-indigo-50 border-indigo-400/40 text-indigo-700 hover:bg-indigo-100"
@@ -2971,6 +3530,8 @@ export function App() {
               return (
                 <div
                   key={row.id}
+                  data-file-path={row.source.path}
+                  data-file-name={row.source.name}
                   onPointerDown={(e) => {
                     // Allow dragging from ANYWHERE on the row (except interactive buttons)
                     if (e.button !== 0 || listIdx < 0) return;
@@ -3393,7 +3954,7 @@ export function App() {
               <div
                 key={t.id}
                 className={`rounded-xl px-3.5 py-2 text-xs font-medium border transition-opacity ease-out ${
-                  t.fading ? "opacity-0 duration-[1500ms]" : "opacity-100 duration-200"
+                  t.fading ? "opacity-0 duration-[1500ms]" : "opacity-100 duration-200 fin-toast-in"
                 } ${
                   t.type === "ok"
                     ? "bg-emerald-500/14 border-emerald-400/35 text-emerald-100"
@@ -3443,13 +4004,23 @@ export function App() {
                   </button>
                 </div>
 
-                {t.expanded && t.details && t.details.length > 0 && (
-                  <div className="mt-2 pt-2 border-t border-white/15 max-h-40 overflow-y-auto fin-scroll space-y-1 pr-1 font-mono text-[11px] font-normal text-slate-100/90">
-                    {t.details.map((line, i) => (
-                      <div key={i} className="break-all leading-relaxed">
-                        {line}
+                {t.details && t.details.length > 0 && (
+                  <div
+                    className={`grid transition-[grid-template-rows,opacity,margin] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      t.expanded
+                        ? "grid-rows-[1fr] opacity-100 mt-2"
+                        : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+                    }`}
+                  >
+                    <div className="overflow-hidden">
+                      <div className="pt-2 border-t border-white/15 max-h-40 overflow-y-auto fin-scroll space-y-1 pr-1 font-mono text-[11px] font-normal text-slate-100/90">
+                        {t.details.map((line, i) => (
+                          <div key={i} className="break-all leading-relaxed">
+                            {line}
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -3473,13 +4044,17 @@ export function App() {
               className="flex items-center gap-2 text-xs font-medium"
             >
               <span
-                className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+                className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 flex items-center ${
                   config.show_lang_menu
-                    ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
-                    : "bg-white/15 justify-start"
+                    ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF]"
+                    : "bg-white/15"
                 }`}
               >
-                <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+                <span
+                  className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    config.show_lang_menu ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
               </span>
               <span className="text-slate-200">Language menu</span>
             </button>
@@ -3504,13 +4079,17 @@ export function App() {
               className="flex items-center gap-2 text-xs font-medium"
             >
               <span
-                className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+                className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 flex items-center ${
                   config.include_default_tag
-                    ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF] justify-end"
-                    : "bg-white/15 justify-start"
+                    ? "bg-gradient-to-r from-[#6367FF] to-[#8494FF]"
+                    : "bg-white/15"
                 }`}
               >
-                <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+                <span
+                  className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    config.include_default_tag ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
               </span>
               <span className={isDark ? "text-slate-200" : "text-slate-700"}>Add .default</span>
             </button>
@@ -3584,6 +4163,7 @@ export function App() {
           error={posterPicker.error}
           currentUrl={posterPicker.currentUrl}
           onSelect={handleSelectCustomPoster}
+          onSavePoster={handleSavePosterImage}
           onResetToDefault={handleResetPosterToDefault}
           onClose={() => setPosterPicker(null)}
         />
@@ -3667,7 +4247,7 @@ export function App() {
               }
             }
           }}
-          className="fixed inset-0 z-[90] flex items-center justify-center p-8 bg-black/78 backdrop-blur-md overflow-hidden select-none cursor-default"
+          className="fixed inset-0 z-[90] flex items-center justify-center p-8 bg-black/78 backdrop-blur-md overflow-hidden select-none cursor-default fin-backdrop-in"
         >
           <button
             type="button"
@@ -3689,26 +4269,28 @@ export function App() {
             const safeBase = sanitizeWindowsName(enlargedPoster.alt) || "poster";
             const quickZoomActive = posterQuickZoomReturn !== null;
             return (
-              <img
-                src={enlargedPoster.url}
-                alt={enlargedPoster.alt}
-                data-save-image-url={enlargedPoster.url}
-                data-save-image-name={`${safeBase}.${saveExt}`}
-                style={{
-                  transform: `translate3d(${posterPan.x}px, ${posterPan.y}px, 0) scale(${posterZoom})`,
-                  transition: isPanningPoster
-                    ? "none"
-                    : "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
-                }}
-                className={`max-w-full max-h-full w-auto h-auto object-contain rounded-2xl shadow-2xl shadow-black/70 border border-white/15 will-change-transform ${
-                  isPanningPoster
-                    ? "cursor-grabbing"
-                    : quickZoomActive
-                    ? "cursor-zoom-out"
-                    : "cursor-zoom-in"
-                }`}
-                draggable={false}
-              />
+              <div className="max-w-full max-h-full flex items-center justify-center fin-modal-in">
+                <img
+                  src={enlargedPoster.url}
+                  alt={enlargedPoster.alt}
+                  data-save-image-url={enlargedPoster.url}
+                  data-save-image-name={`${safeBase}.${saveExt}`}
+                  style={{
+                    transform: `translate3d(${posterPan.x}px, ${posterPan.y}px, 0) scale(${posterZoom})`,
+                    transition: isPanningPoster
+                      ? "none"
+                      : "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                  className={`max-w-full max-h-[calc(100vh-4rem)] w-auto h-auto object-contain rounded-2xl shadow-2xl shadow-black/70 border border-white/15 will-change-transform ${
+                    isPanningPoster
+                      ? "cursor-grabbing"
+                      : quickZoomActive
+                      ? "cursor-zoom-out"
+                      : "cursor-zoom-in"
+                  }`}
+                  draggable={false}
+                />
+              </div>
             );
           })()}
 
@@ -3763,8 +4345,87 @@ export function App() {
         />
       )}
 
+      {pendingTrashFile && (
+        <div
+          onClick={() => {
+            if (!trashingFile) setPendingTrashFile(null);
+          }}
+          className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm fin-backdrop-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl p-5 shadow-2xl fin-glass-dark text-slate-100 fin-modal-in"
+          >
+            <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-white/10">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/18 border border-rose-400/30 text-rose-300 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold leading-tight">
+                    Move file to Trash?
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Sent to Recycle Bin / Trash — not permanently deleted.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingTrashFile(null)}
+                disabled={trashingFile}
+                title="Cancel (Esc)"
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-colors shrink-0 disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="py-4 space-y-2">
+              <p className="text-xs text-slate-300">
+                Are you sure you want to send this file to your Trash bin?
+              </p>
+              <div className="rounded-xl p-3 bg-white/5 border border-white/10 space-y-1">
+                <div className="font-mono text-xs font-semibold text-white break-all">
+                  {pendingTrashFile.name}
+                </div>
+                <div className="font-mono text-[10px] text-slate-400 break-all">
+                  {dirname(pendingTrashFile.path)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setPendingTrashFile(null)}
+                disabled={trashingFile}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-slate-300 hover:bg-white/8 transition-colors disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmTrashMediaFile}
+                disabled={trashingFile}
+                className="min-w-[132px] justify-center flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 shadow-md shadow-rose-500/25 transition-all disabled:opacity-60"
+              >
+                {trashingFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {trashingFile ? "Moving..." : "Move to Trash"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ContextMenu
         onSaveImage={handleSavePosterImage}
+        onRevealFile={handleRevealFileInFolder}
+        onTrashFile={handleRequestTrashMediaFile}
         onOpenChange={handleContextMenuOpenChange}
       />
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
 interface ScrollExpandBarProps {
   expanded: boolean;
@@ -58,11 +58,11 @@ export const ScrollExpandBar: React.FC<ScrollExpandBarProps> = ({
         />
       )}
       <span className="relative z-10 flex items-center justify-center">
-        {expanded ? (
-          <ChevronUp className="w-4 h-4 transition-transform duration-200" />
-        ) : (
-          <ChevronDown className="w-4 h-4 transition-transform duration-200" />
-        )}
+        <ChevronDown
+          className={`w-4 h-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            expanded ? "rotate-180" : "rotate-0"
+          }`}
+        />
       </span>
     </button>
   );

@@ -7,10 +7,13 @@ import {
   FileText,
   FolderOpen,
   Download,
+  Trash2,
 } from "lucide-react";
 
 interface ContextMenuProps {
   onSaveImage?: (url: string, suggestedName: string) => void;
+  onRevealFile?: (path: string) => void;
+  onTrashFile?: (path: string, name: string) => void;
   onOpenChange?: (open: boolean) => void;
 }
 
@@ -20,12 +23,16 @@ interface MenuState {
   target: HTMLInputElement | HTMLTextAreaElement | null;
   hasSelection: boolean;
   folderPath: string | null;
+  filePath: string | null;
+  fileName: string | null;
   saveImageUrl: string | null;
   saveImageName: string | null;
 }
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   onSaveImage,
+  onRevealFile,
+  onTrashFile,
   onOpenChange,
 }) => {
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -52,12 +59,16 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       const folderEl = el?.closest<HTMLElement>("[data-open-folder-path]");
       const folderPath = folderEl?.dataset.openFolderPath || null;
 
+      const fileEl = el?.closest<HTMLElement>("[data-file-path]");
+      const filePath = fileEl?.dataset.filePath || null;
+      const fileName = fileEl?.dataset.fileName || null;
+
       const saveImgEl = el?.closest<HTMLElement>("[data-save-image-url]");
       const saveImageUrl = saveImgEl?.dataset.saveImageUrl || null;
       const saveImageName = saveImgEl?.dataset.saveImageName || null;
 
-      // Only show our minimal menu if there's an editable input, selected text, library card folder, or enlarged poster
-      if (!isEditable && !selText && !folderPath && !saveImageUrl) {
+      // Only show our minimal menu if there's an editable input, selected text, library card folder, media file row, or enlarged poster
+      if (!isEditable && !selText && !folderPath && !filePath && !saveImageUrl) {
         setMenu(null);
         return;
       }
@@ -66,6 +77,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       const menuH =
         (isEditable ? 204 : selText ? 62 : 0) +
         (folderPath ? 52 : 0) +
+        (filePath ? 98 : 0) +
         (saveImageUrl ? 52 : 0);
       const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
       const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
@@ -76,6 +88,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         target: isEditable ? el : null,
         hasSelection: hasInputSelection || selText.length > 0,
         folderPath,
+        filePath,
+        fileName,
         saveImageUrl,
         saveImageName,
       });
@@ -182,6 +196,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     onSaveImage?.(url, name);
   };
 
+  const handleRevealFile = () => {
+    if (!menu.filePath) return;
+    const targetPath = menu.filePath;
+    setMenu(null);
+    onRevealFile?.(targetPath);
+  };
+
+  const handleTrashFile = () => {
+    if (!menu.filePath) return;
+    const targetPath = menu.filePath;
+    const targetName = menu.fileName || "file";
+    setMenu(null);
+    onTrashFile?.(targetPath, targetName);
+  };
+
   const itemCls =
     "w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs text-slate-100 hover:bg-[#6367FF]/28 transition-colors text-left disabled:opacity-40 disabled:hover:bg-transparent";
 
@@ -189,6 +218,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   return (
     <div
+      key={`${menu.x}-${menu.y}`}
       style={{
         left: menu.x,
         top: menu.y,
@@ -197,7 +227,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       onMouseDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
-      className="fixed z-[110] w-[260px] rounded-xl p-1.5 bg-[#121327]/95 border border-[#8494FF]/28 shadow-2xl shadow-black/60"
+      className="fixed z-[110] w-[260px] rounded-xl p-1.5 bg-[#121327]/95 border border-[#8494FF]/28 shadow-2xl shadow-black/60 fin-menu-in"
     >
       {menu.saveImageUrl && (
         <button
@@ -209,7 +239,35 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           Save image to...
         </button>
       )}
-      {menu.saveImageUrl && (menu.folderPath || showTextItems) && (
+      {menu.saveImageUrl && (menu.filePath || menu.folderPath || showTextItems) && (
+        <div className="my-1 border-t border-white/10" />
+      )}
+      {menu.filePath && (
+        <>
+          <button
+            type="button"
+            onClick={handleRevealFile}
+            className={itemCls}
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-[#92A0FF]" />
+            View in folder
+          </button>
+          <div className="my-1 border-t border-white/10" />
+          <button
+            type="button"
+            onClick={handleTrashFile}
+            title="Moves file to Recycle Bin / Trash (not permanently deleted)"
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-rose-300 hover:bg-rose-500/20 hover:text-rose-100 transition-colors text-left"
+          >
+            <span className="flex items-center gap-2.5">
+              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+              Delete file
+            </span>
+            <span className="text-[10px] text-rose-300/70">Trash</span>
+          </button>
+        </>
+      )}
+      {menu.filePath && (menu.folderPath || showTextItems) && (
         <div className="my-1 border-t border-white/10" />
       )}
       {menu.folderPath && (

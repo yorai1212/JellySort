@@ -1,5 +1,14 @@
 import React from "react";
-import { X, Loader2, Check, Image as ImageIcon, AlertTriangle, RotateCcw } from "lucide-react";
+import {
+  X,
+  Loader2,
+  Check,
+  Image as ImageIcon,
+  AlertTriangle,
+  RotateCcw,
+  Download,
+} from "lucide-react";
+import { sanitizeWindowsName } from "../types";
 
 interface PosterPickerModalProps {
   title: string;
@@ -10,6 +19,7 @@ interface PosterPickerModalProps {
   error: string | null;
   currentUrl: string | null;
   onSelect: (url: string) => void;
+  onSavePoster: (highResUrl: string, suggestedName: string) => void;
   onResetToDefault: () => void;
   onClose: () => void;
 }
@@ -22,6 +32,23 @@ function normalizePosterForCompare(url: string | null): string {
     .trim();
 }
 
+function toHighResPosterUrl(url: string): string {
+  if (url.includes("image.tmdb.org/t/p/")) {
+    return url.replace(/\/t\/p\/[^/]+\//, "/t/p/original/");
+  }
+  if (url.includes("thetvdb.com")) {
+    return url.replace(/_t(\.[a-z]+)$/i, "$1");
+  }
+  return url;
+}
+
+function suggestedPosterFilename(title: string, url: string): string {
+  const extMatch = url.match(/\.(jpe?g|png|webp)(?:[?#].*)?$/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : "jpg";
+  const base = sanitizeWindowsName(title) || "poster";
+  return `${base}.${ext}`;
+}
+
 export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
   title,
   sourceLabel,
@@ -31,6 +58,7 @@ export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
   error,
   currentUrl,
   onSelect,
+  onSavePoster,
   onResetToDefault,
   onClose,
 }) => {
@@ -39,13 +67,13 @@ export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm fin-backdrop-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[84vh] flex flex-col rounded-2xl p-5 shadow-2xl fin-glass-dark text-slate-100"
+        className="w-full max-w-4xl max-h-[84vh] flex flex-col rounded-2xl p-5 shadow-2xl fin-glass-dark text-slate-100 fin-modal-in"
       >
-        <div className="flex items-center justify-between pb-3.5 border-b border-white/10 shrink-0">
+        <div className="flex items-center justify-between pb-3.5 border-b border-white/10 shrink-0 gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl flex items-center justify-center bg-[#6367FF]/25 border border-[#92A0FF]/35 shrink-0">
               <ImageIcon className="w-4 h-4 text-[#D3C9FF]" />
@@ -57,7 +85,7 @@ export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
               <p className="text-xs text-slate-400">
                 {loading
                   ? `Fetching official ${sourceLabel} posters...`
-                  : `Pick an official ${sourceLabel} poster (${posters.length} available)`}
+                  : `${posters.length} official ${sourceLabel} poster(s) — click to apply, or use Save / right-click to download`}
               </p>
             </div>
           </div>
@@ -108,12 +136,23 @@ export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
                 const isCurrent =
                   normalizedCurrent !== "" &&
                   normalizePosterForCompare(url) === normalizedCurrent;
+                const highResUrl = toHighResPosterUrl(url);
+                const saveName = suggestedPosterFilename(title, highResUrl);
                 return (
-                  <button
+                  <div
                     key={url}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
+                    data-save-image-url={highResUrl}
+                    data-save-image-name={saveName}
                     onClick={() => onSelect(url)}
-                    className={`group relative aspect-[2/3] rounded-xl overflow-hidden border transition-all bg-slate-900/60 ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect(url);
+                      }
+                    }}
+                    className={`group relative aspect-[2/3] rounded-xl overflow-hidden border transition-all bg-slate-900/60 cursor-pointer ${
                       isCurrent
                         ? "border-white ring-2 ring-[#92A0FF] shadow-lg shadow-[#6367FF]/30"
                         : "border-white/12 hover:border-[#FFE1FD]/80 hover:scale-[1.02]"
@@ -126,16 +165,28 @@ export const PosterPickerModal: React.FC<PosterPickerModalProps> = ({
                       draggable={false}
                       className="w-full h-full object-cover"
                     />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSavePoster(highResUrl, saveName);
+                      }}
+                      title="Save full-resolution poster via File Explorer..."
+                      className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 px-2 py-1 rounded-lg bg-[#14122b]/88 border border-[#FFE1FD]/45 text-[#FFE1FD] hover:bg-[#6367FF] hover:text-white hover:border-white text-[10px] font-semibold opacity-0 group-hover:opacity-100 transition-all shadow-md"
+                    >
+                      <Download className="w-3 h-3" />
+                      Save
+                    </button>
                     {isCurrent && (
                       <div className="absolute top-1.5 right-1.5 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#6367FF]/95 text-white text-[10px] font-semibold shadow">
                         <Check className="w-3 h-3 stroke-[3]" />
                         Current
                       </div>
                     )}
-                    <div className="absolute inset-x-0 bottom-0 py-1.5 px-2 bg-gradient-to-t from-black/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity text-[11px] font-medium text-white text-center">
+                    <div className="absolute inset-x-0 bottom-0 py-1.5 px-2 bg-gradient-to-t from-black/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity text-[11px] font-medium text-white text-center pointer-events-none">
                       Use poster
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

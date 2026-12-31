@@ -104,9 +104,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     : "w-full px-3 py-2 rounded-xl text-sm bg-slate-50 border border-slate-900/12 text-slate-900 placeholder-slate-400 outline-none focus:border-blue-500/60";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm fin-backdrop-in">
       <div
-        className={`w-full max-w-3xl max-h-[92vh] overflow-y-auto fin-scroll rounded-2xl p-6 shadow-2xl ${
+        className={`w-full max-w-3xl max-h-[92vh] overflow-y-auto fin-scroll rounded-2xl p-6 shadow-2xl fin-modal-in ${
           isDark ? "fin-glass-dark text-slate-100" : "fin-glass-light text-slate-900"
         }`}
       >
@@ -137,14 +137,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div>
-              <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
-                <label className={`text-xs font-medium ${isDark ? "text-slate-300" : "text-slate-700"}`}>
-                  TMDb API Key <span className="text-slate-400 font-normal">(Movies only — v3 key or v4 Bearer token)</span>
-                </label>
+              <div className="flex items-center justify-between gap-2 mb-1 min-h-[24px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label className={`text-xs font-medium shrink-0 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                    TMDb API Key <span className="text-slate-400 font-normal">(Movies only — v3 key or v4 Bearer token)</span>
+                  </label>
+                  {tmdbCheck.status === "ok" && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-300 shrink-0 fin-backdrop-in">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      Connected
+                    </span>
+                  )}
+                  {tmdbCheck.status === "err" && (
+                    <span
+                      title={tmdbCheck.message}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-400/30 text-[11px] font-medium text-rose-300 truncate min-w-0 fin-backdrop-in"
+                    >
+                      <XCircle className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{tmdbCheck.message}</span>
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => onOpenExternalUrl("https://www.themoviedb.org/settings/api")}
-                  className="flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline transition-colors"
+                  className="flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline transition-colors shrink-0"
                 >
                   Get free TMDB key
                   <ExternalLink className="w-3 h-3" />
@@ -182,37 +199,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={handleTestTmdb}
                   disabled={!draft.tmdb_api_key.trim() || tmdbCheck.status === "testing"}
                   title="Verify your TMDb API key"
-                  className="shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
+                  className="shrink-0 w-[108px] justify-center px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
                 >
                   {tmdbCheck.status === "testing" ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : null}
-                  {tmdbCheck.status === "testing" ? "Checking..." : "Test"}
+                  {tmdbCheck.status === "testing" ? "Checking" : "Test"}
                 </button>
               </div>
-              {tmdbCheck.status === "ok" && (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 mt-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  Connected — TMDb API key is valid.
-                </div>
-              )}
-              {tmdbCheck.status === "err" && (
-                <div className="flex items-center gap-1.5 text-[11px] text-rose-300 mt-1.5">
-                  <XCircle className="w-3.5 h-3.5 shrink-0" />
-                  {tmdbCheck.message}
-                </div>
-              )}
             </div>
 
             <div>
-              <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
-                <label className={`text-xs font-medium ${isDark ? "text-slate-300" : "text-slate-700"}`}>
-                  TVDb API Key <span className="text-slate-400 font-normal">(TV Shows only — v4 API key)</span>
-                </label>
+              <div className="flex items-center justify-between gap-2 mb-1 min-h-[24px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label className={`text-xs font-medium shrink-0 ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                    TVDb API Key <span className="text-slate-400 font-normal">(TV Shows only — v4 API key)</span>
+                  </label>
+                  {tvdbCheck.status === "ok" && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-300 shrink-0 fin-backdrop-in">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      Connected
+                    </span>
+                  )}
+                  {tvdbCheck.status === "err" && (
+                    <span
+                      title={tvdbCheck.message}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-400/30 text-[11px] font-medium text-rose-300 truncate min-w-0 fin-backdrop-in"
+                    >
+                      <XCircle className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{tvdbCheck.message}</span>
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => onOpenExternalUrl("https://www.thetvdb.com/api-information")}
-                  className="flex items-center gap-1 text-[11px] font-medium text-[#D3C9FF] hover:text-white hover:underline transition-colors"
+                  className="flex items-center gap-1 text-[11px] font-medium text-[#D3C9FF] hover:text-white hover:underline transition-colors shrink-0"
                 >
                   Get TVDB key
                   <ExternalLink className="w-3 h-3" />
@@ -250,26 +272,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={handleTestTvdb}
                   disabled={!draft.tvdb_api_key.trim() || tvdbCheck.status === "testing"}
                   title="Verify your TVDb v4 API key"
-                  className="shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
+                  className="shrink-0 w-[108px] justify-center px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors bg-white/6 border-white/12 hover:bg-white/10 disabled:opacity-45"
                 >
                   {tvdbCheck.status === "testing" ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : null}
-                  {tvdbCheck.status === "testing" ? "Checking..." : "Test"}
+                  {tvdbCheck.status === "testing" ? "Checking" : "Test"}
                 </button>
               </div>
-              {tvdbCheck.status === "ok" && (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 mt-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  Connected — TVDb API key is valid.
-                </div>
-              )}
-              {tvdbCheck.status === "err" && (
-                <div className="flex items-center gap-1.5 text-[11px] text-rose-300 mt-1.5">
-                  <XCircle className="w-3.5 h-3.5 shrink-0" />
-                  {tvdbCheck.message}
-                </div>
-              )}
             </div>
           </div>
 

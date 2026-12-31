@@ -18,9 +18,9 @@ export const SpecialsModal: React.FC<SpecialsModalProps> = ({
   const isDark = theme === "dark";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm fin-backdrop-in">
       <div
-        className={`w-full max-w-lg rounded-2xl p-5 shadow-2xl ${
+        className={`w-full max-w-lg rounded-2xl p-5 shadow-2xl fin-modal-in ${
           isDark ? "fin-glass-dark text-slate-100" : "fin-glass-light text-slate-900"
         }`}
       >

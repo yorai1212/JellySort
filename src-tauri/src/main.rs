@@ -9,9 +9,10 @@ mod tvdb;
 use config::{load_config, save_config, AppConfig};
 use fs_ops::{
     check_conflicts, collect_media_files_from_paths, execute_renames, get_undo_preview,
-    has_undo_available, list_library_movies, list_library_shows, scan_existing_movie_folder,
-    scan_existing_show_folders, undo_last_rename, undo_selected, ExecuteRenameResult,
-    ExistingFoldersScan, LocalLibraryItem, LocalMediaFile, RenameOperation, UndoLog,
+    has_undo_available, list_library_movies, list_library_shows, rename_folder_in_place,
+    scan_existing_movie_extras, scan_existing_movie_folder, scan_existing_show_folders,
+    undo_last_rename, undo_selected, ExecuteRenameResult, ExistingFoldersScan, LocalLibraryItem,
+    LocalMediaFile, RenameOperation, UndoLog,
 };
 use sanitize::sanitize_windows_name;
 use serde::{Deserialize, Serialize};
@@ -194,6 +195,56 @@ fn cmd_open_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn cmd_reveal_in_folder(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err("File no longer exists on disk.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let clean = path.replace('"', "");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{clean}\""))
+            .spawn()
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target_dir = if p.is_file() {
+            p.parent().unwrap_or(p)
+        } else {
+            p
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_trash_file(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err("File no longer exists on disk.".to_string());
+    }
+    if !p.is_file() {
+        return Err("Only individual files can be moved to Trash.".to_string());
+    }
+    let name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    trash::delete(p).map_err(|e| {
+        format!(
+            "Could not move '{name}' to Trash (it may be open in another app like VLC or Jellyfin, or the drive's Trash is unavailable): {e}"
+        )
+    })
+}
+
+#[tauri::command]
 async fn cmd_download_image_to(url: String, dest_path: String) -> Result<(), String> {
     let trimmed_url = url.trim();
     if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
@@ -282,6 +333,16 @@ fn cmd_scan_movie_folder(
     tmdb_id: i64,
 ) -> (bool, String) {
     scan_existing_movie_folder(&movies_root, &folder_name, tmdb_id)
+}
+
+#[tauri::command]
+fn cmd_scan_movie_extras(movie_folder_path: String) -> Vec<String> {
+    scan_existing_movie_extras(&movie_folder_path)
+}
+
+#[tauri::command]
+fn cmd_rename_folder(source_path: String, new_folder_name: String) -> Result<String, String> {
+    rename_folder_in_place(&source_path, &new_folder_name)
 }
 
 #[tauri::command]
@@ -379,12 +440,16 @@ fn main() {
             cmd_list_media_files,
             cmd_open_external_url,
             cmd_open_in_explorer,
+            cmd_reveal_in_folder,
+            cmd_trash_file,
             cmd_download_image_to,
             cmd_list_cached_posters,
             cmd_save_cached_poster,
             cmd_list_library_movies,
             cmd_list_library_shows,
             cmd_scan_movie_folder,
+            cmd_scan_movie_extras,
+            cmd_rename_folder,
             cmd_scan_show_folders,
             cmd_check_conflicts,
             cmd_execute_renames,

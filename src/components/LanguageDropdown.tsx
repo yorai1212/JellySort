@@ -169,7 +169,7 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
 
       {open && (
         <div
-          className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl p-2 shadow-2xl z-50 bg-[#181432]/95 border border-[#C9BEFF]/25"
+          className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl p-2 shadow-2xl z-50 bg-[#181432]/95 border border-[#C9BEFF]/25 fin-dropdown-up-in"
           style={{ backdropFilter: "blur(24px)" }}
         >
           <div className="relative mb-2">

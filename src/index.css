@@ -67,8 +67,102 @@ body,
   background: rgba(255, 225, 253, 0.56);
 }
 
+/* Reserve scrollbar space so expanding lists never shift card widths or jitter text */
+.fin-scroll-stable {
+  scrollbar-gutter: stable;
+}
+
 /* Hide Edge/WebView2 native password reveal icon that disappears on blur */
 input[type="password"]::-ms-reveal,
 input[type="password"]::-ms-clear {
   display: none;
+}
+
+/* Unified smooth cubic-bezier entrance animations (matching Sidebar motion) */
+@keyframes finBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes finModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes finMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes finDropdownUpIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes finToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes finPageIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fin-backdrop-in {
+  animation: finBackdropIn 180ms ease-out;
+}
+
+.fin-modal-in {
+  animation: finModalIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fin-menu-in {
+  animation: finMenuIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fin-dropdown-up-in {
+  animation: finDropdownUpIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fin-toast-in {
+  animation: finToastIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fin-page-in {
+  animation: finPageIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }

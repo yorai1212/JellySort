@@ -189,11 +189,11 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
   const isLast = page === pages.length - 1;
 
   return (
-    <div className="fixed inset-0 z-[95] flex items-center justify-center p-6 bg-black/65 backdrop-blur-sm">
-      <div className="w-full max-w-[47rem] rounded-2xl p-8 shadow-2xl fin-glass-dark text-slate-100">
+    <div className="fixed inset-0 z-[95] flex items-center justify-center p-6 bg-black/65 backdrop-blur-sm fin-backdrop-in">
+      <div className="w-full max-w-[47rem] rounded-2xl p-8 shadow-2xl fin-glass-dark text-slate-100 fin-modal-in">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 pb-5 border-b border-white/12">
-          <div className="flex items-center gap-3.5">
+          <div key={`hdr-${page}`} className="flex items-center gap-3.5 fin-page-in">
             <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#6367FF]/35 to-[#FFE1FD]/25 border border-[#C9BEFF]/35 flex items-center justify-center shrink-0">
               {current.icon}
             </div>
@@ -216,7 +216,9 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
 
         {/* Taller fixed-height Page Content — zero scrolling, buttons NEVER jump */}
         <div className="py-5 h-[460px] flex flex-col justify-between gap-3">
-          <div className="overflow-y-auto fin-scroll pr-1">{current.body}</div>
+          <div key={`body-${page}`} className="overflow-y-auto fin-scroll pr-1 fin-page-in">
+            {current.body}
+          </div>
           <p className="text-xs text-slate-400 shrink-0">
             You can reopen this Welcome Guide anytime from <strong>Settings</strong>.
           </p>

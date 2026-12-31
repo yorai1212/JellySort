@@ -469,8 +469,9 @@ fn move_file_safe(src: &Path, dst: &Path) -> Result<(), String> {
     match fs::rename(src, dst) {
         Ok(()) => return Ok(()),
         Err(e) => {
-            // If file is locked or permission denied, do NOT attempt copy+delete fallback
-            if matches!(e.raw_os_error(), Some(32) | Some(33) | Some(16))
+            // Never attempt copy+delete fallback on directories or locked/permission-denied files
+            if src.is_dir()
+                || matches!(e.raw_os_error(), Some(32) | Some(33) | Some(16))
                 || e.kind() == std::io::ErrorKind::PermissionDenied
             {
                 return Err(friendly_io_error(src, &e));
@@ -484,6 +485,105 @@ fn move_file_safe(src: &Path, dst: &Path) -> Result<(), String> {
         friendly_io_error(src, &e)
     })?;
     Ok(())
+}
+
+/// Scans an existing movie folder (read-only) and returns which official Jellyfin extras subfolders exist.
+pub fn scan_existing_movie_extras(movie_folder_path: &str) -> Vec<String> {
+    let dir = Path::new(movie_folder_path.trim());
+    if movie_folder_path.trim().is_empty() || !dir.is_dir() {
+        return vec![];
+    }
+    const EXTRAS: [&str; 8] = [
+        "extras",
+        "trailers",
+        "behind the scenes",
+        "deleted scenes",
+        "featurettes",
+        "interviews",
+        "scenes",
+        "shorts",
+    ];
+    let mut found = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                let lower = name.trim().to_ascii_lowercase();
+                if let Some(&canonical) = EXTRAS.iter().find(|&&e| e == lower) {
+                    if !found.iter().any(|x| x == canonical) {
+                        found.push(canonical.to_string());
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Safely renames an existing local library folder in-place (with Undo support and case-only support).
+pub fn rename_folder_in_place(source_path: &str, new_folder_name: &str) -> Result<String, String> {
+    let src = Path::new(source_path.trim());
+    let clean_name = new_folder_name.trim();
+    if clean_name.is_empty() || clean_name.contains('/') || clean_name.contains('\\') {
+        return Err("Invalid destination folder name.".to_string());
+    }
+    if !src.exists() || !src.is_dir() {
+        return Err("Source folder no longer exists on disk.".to_string());
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| "Could not determine parent directory.".to_string())?;
+    let dst = parent.join(clean_name);
+    let src_str = src.to_string_lossy().to_string();
+    let dst_str = dst.to_string_lossy().to_string();
+
+    if src_str == dst_str {
+        return Ok(dst_str);
+    }
+
+    let is_case_only = src_str.eq_ignore_ascii_case(&dst_str);
+    if dst.exists() && !is_case_only {
+        return Err(format!(
+            "A folder named '{clean_name}' already exists in this library."
+        ));
+    }
+
+    if is_case_only {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let tmp = parent.join(format!(".jellysort_dir_tmp_{stamp}"));
+        fs::rename(src, &tmp).map_err(|e| friendly_io_error(src, &e))?;
+        if let Err(e) = fs::rename(&tmp, &dst) {
+            let _ = fs::rename(&tmp, src);
+            return Err(friendly_io_error(src, &e));
+        }
+    } else {
+        fs::rename(src, &dst).map_err(|e| friendly_io_error(src, &e))?;
+    }
+
+    // Record in Undo log so Undo Last can restore the original folder name cleanly
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let log = UndoLog {
+        timestamp,
+        moves: vec![RenameOperation {
+            source: src_str,
+            destination: dst_str.clone(),
+        }],
+        created_dirs: vec![],
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&log) {
+        let _ = fs::write(undo_log_path(), json);
+    }
+
+    Ok(dst_str)
 }
 
 pub fn execute_renames(
